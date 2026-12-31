@@ -30,8 +30,7 @@ module.exports = plugin.defineWindow((ctx) => {
   function show(next: Status): void {
     status = next;
     const now = Date.now();
-    // Here the subagents of a session aren't known, so every stop counts.
-    for (const { title, message, isForAway } of teller.read(next, now, () => true)) {
+    for (const { title, message, isForAway } of teller.read(next, now)) {
       toast.Show({ title, description: message });
       // The same ID in two windows makes one notification.
       if (isForAway) notifications.Notify({ id: `${title} ${message}`, title, body: message, ...(shown ? { sessionId: shown } : {}) });
@@ -64,7 +63,7 @@ module.exports = plugin.defineWindow((ctx) => {
     at: "composer.before",
     render: (view, { sessionId }) => {
       shown = sessionId;
-      const line = status && lineOf(status, Date.now(), sessionId);
+      const line = status && lineOf(status, Date.now(), sessionId ? [sessionId] : []);
       return view.Memo("line", `${sessionId}:${changed.Version()}`, () => (line ? lineAbove(line.text, line.isStop) : ui.col({})));
     },
   });

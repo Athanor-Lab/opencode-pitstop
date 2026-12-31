@@ -33,14 +33,23 @@ export interface Request {
   /** The model's name and ID, to know which limits it uses up. */
   model: string;
   ask: Ask;
+  /** Says in the session that it waits. The returned function takes it back. */
+  announce?: (stop: Stop) => () => void;
+}
+
+interface Waiter {
+  /** True lets the request go on, false drops it. */
+  leave: (goesOn: boolean) => void;
+  /** Says again why it waits, because that changed. */
+  renew: () => void;
 }
 
 interface Entry {
-  stop: Omit<Stop, "sessions">;
+  stop: Omit<Stop, "sessions" | "asked">;
   /** Absent in a stop asked for by hand. */
   source?: { key: string; limitID: string; ask: Ask; /** Every limit that was used up, this one included. */ names: string[] };
-  /** By session. True lets its request go on, false drops it. */
-  waiting: Map<string, (goesOn: boolean) => void>;
+  /** By session. */
+  waiting: Map<string, Waiter>;
   isChecking: boolean;
 }
 
@@ -62,6 +71,9 @@ export interface Shared {
   failures: number;
   told: string;
   loading: Promise<void> | null;
+  saving: Promise<void>;
+  /** The sessions that have a question on screen, by the question's ID. */
+  questions: Map<string, string>;
 }
 
 export const createShared = (): Shared => ({
@@ -73,10 +85,12 @@ export const createShared = (): Shared => ({
   failures: 0,
   told: "",
   loading: null,
+  saving: Promise.resolve(),
+  questions: new Map(),
 });
 
 /** OpenCode loads the plugin again for each folder, so the only common place is the process. Count up when `Shared` changes. */
-const SHARED_KEY = Symbol.for("opencode-pitstop/1");
+const SHARED_KEY = Symbol.for("opencode-pitstop/3");
 const processWide = globalThis as { [SHARED_KEY]?: Shared };
 
 interface Options {
@@ -94,7 +108,7 @@ export function createPit({
   now = Date.now,
   closingMs = CLOSING_MS,
 }: Options = {}) {
-  const { stops, warnings, listeners } = shared;
+  const { stops, warnings, listeners, questions } = shared;
   const loading = (shared.loading ??= load());
 
   /** Keeps the pit open until the returned function is called. When everyone has closed it, nobody is left waiting. */
@@ -117,17 +131,46 @@ export function createPit({
     }
   }
 
-  function waitAt(entry: Entry, { sessionID }: Request): Promise<boolean> {
+  function waitAt(entry: Entry, { sessionID, announce }: Request): Promise<boolean> {
     return new Promise((resolve) => {
       // A session has one request at a time, so an older one was interrupted.
-      entry.waiting.get(sessionID)?.(false);
-      const leave = (goesOn: boolean) => {
-        if (entry.waiting.get(sessionID) === leave) entry.waiting.delete(sessionID);
-        resolve(goesOn);
+      entry.waiting.get(sessionID)?.leave(false);
+      let takeBack: (() => void) | undefined;
+      const waiter: Waiter = {
+        leave(goesOn) {
+          if (entry.waiting.get(sessionID) === waiter) entry.waiting.delete(sessionID);
+          takeBack?.();
+          resolve(goesOn);
+        },
+        renew() {
+          takeBack?.();
+          takeBack = announce?.(viewOf(entry));
+        },
       };
-      entry.waiting.set(sessionID, leave);
+      entry.waiting.set(sessionID, waiter);
+      waiter.renew();
       tell();
     });
+  }
+
+  function viewOf({ stop, waiting }: Entry): Stop {
+    const sessions = [...waiting.keys()];
+    const asked = new Set(questions.values());
+    return { ...stop, sessions, asked: sessions.filter((id) => asked.has(id)) };
+  }
+
+  /** Remembers a question, also for a copy of the plugin that didn't ask it. */
+  function addQuestion(id: string, sessionID: string): void {
+    questions.set(id, sessionID);
+    tell();
+  }
+
+  /** The session of a question that was answered or closed, once. */
+  function takeQuestion(id: string): string | undefined {
+    const sessionID = questions.get(id);
+    questions.delete(id);
+    tell();
+    return sessionID;
   }
 
   /** The stop where a request has to wait. Limits that reset later come first. */
@@ -184,8 +227,8 @@ export function createPit({
     const name = nameOf(key, limit);
     const { label, percent, resetsAtMs } = limit;
     const isOld = resetsAtMs !== null && resetsAtMs <= now();
-    if (percent < shared.saved.settings.stopAt - WARN_BEFORE || isOld) return void warnings.delete(name);
-    const isStopping = !hasPass(name) && isOver({ ...limit, percent: 100 }, shared.saved.settings, now());
+    if (percent < shared.saved.settings.stopAt - WARN_BEFORE || isOld || hasPass(name)) return void warnings.delete(name);
+    const isStopping = isOver({ ...limit, percent: 100 }, shared.saved.settings, now());
     warnings.set(name, { key, provider, label, percent, resetsAtMs, isStopping });
   }
 
@@ -217,13 +260,14 @@ export function createPit({
     if (limit && isOver(limit, shared.saved.settings, now())) {
       stop.untilMs = limit.resetsAtMs;
       stop.limit.percent = limit.percent;
+      for (const waiter of entry.waiting.values()) waiter.renew();
     } else release(name);
   }
 
   function release(name: string): void {
     const entry = stops.get(name);
     stops.delete(name);
-    for (const leave of [...(entry?.waiting.values() ?? [])]) leave(true);
+    for (const waiter of [...(entry?.waiting.values() ?? [])]) waiter.leave(true);
   }
 
   /** Stops everything at the next request, until the user says to go on. */
@@ -251,6 +295,7 @@ export function createPit({
     // Before letting them go, because they look for a stop again.
     const saving = save({ ...shared.saved, byHandSinceMs: null, passes });
     for (const name of [...stops.keys()]) release(name);
+    for (const name of Object.keys(passes)) warnings.delete(name);
     tell();
     await saving;
   }
@@ -271,14 +316,14 @@ export function createPit({
 
   /** A session was interrupted or deleted, so its request is gone. */
   function forget(sessionID: string): void {
-    for (const { waiting } of stops.values()) waiting.get(sessionID)?.(false);
+    for (const { waiting } of stops.values()) waiting.get(sessionID)?.leave(false);
     tell();
   }
 
   function status(): Status {
     return {
       settings: shared.saved.settings,
-      stops: [...stops.values()].map(({ stop, waiting }) => ({ ...stop, sessions: [...waiting.keys()] })),
+      stops: [...stops.values()].map(viewOf),
       warnings: [...warnings].filter(([name]) => !stops.has(name)).map(([, warning]) => warning),
       isBlind: shared.saved.settings.isOn && shared.failures >= PATIENCE,
     };
@@ -317,13 +362,20 @@ export function createPit({
   async function save(changed: Saved): Promise<void> {
     shared.saved = changed;
     if (!file) return;
-    const partial = `${file}.${process.pid}.partial`;
-    await mkdir(dirname(file), { recursive: true });
-    await writeFile(partial, JSON.stringify(changed));
-    await rename(partial, file);
+    // One after the other, and each writes the latest: two at once would share the partial file.
+    const saving = shared.saving.catch(() => {}).then(() => write(file));
+    shared.saving = saving;
+    await saving;
   }
 
-  return { open, gate, stop, goOn, change, forget, tick, status, listen, ready: loading };
+  async function write(path: string): Promise<void> {
+    const partial = `${path}.${process.pid}.partial`;
+    await mkdir(dirname(path), { recursive: true });
+    await writeFile(partial, JSON.stringify(shared.saved));
+    await rename(partial, path);
+  }
+
+  return { open, gate, stop, goOn, change, forget, tick, status, listen, addQuestion, takeQuestion, ready: loading };
 }
 
 export type Pit = ReturnType<typeof createPit>;

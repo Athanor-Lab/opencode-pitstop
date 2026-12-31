@@ -19,18 +19,17 @@ export default Plugin.define({
     const pit = context.client.rpc(PitStop);
     const teller = createTeller();
 
-    function isOnScreen(sessions: readonly string[]): boolean {
+    /** The session on screen and its subagents. */
+    function shown(): string[] {
       const route = context.ui.router.current();
-      if (route.type !== "session") return false;
-      const family = context.data.session.family(route.sessionID);
-      return sessions.some((id) => id === route.sessionID || family.includes(id));
+      return route.type === "session" ? [route.sessionID, ...context.data.session.family(route.sessionID)] : [];
     }
 
     function show(next: Status): void {
       setNow(Date.now());
       setStatus(next);
-      for (const { title, message, isImportant, isForAway } of teller.read(next, Date.now(), isOnScreen)) {
-        context.ui.toast.show({ title, message, variant: isImportant ? "warning" : "info", duration: TOAST_MS });
+      for (const { title, message, isForAway } of teller.read(next, Date.now(), shown())) {
+        context.ui.toast.show({ title, message, variant: "info", duration: TOAST_MS });
         if (isForAway) void context.attention.notify({ title, message, notification: { when: "blurred" } }).catch(() => {});
       }
     }
@@ -84,9 +83,7 @@ export default Plugin.define({
 
     context.ui.slot({
       append: "session.composer.top",
-      render: ({ sessionID }) => (
-        <>{status() && <Bar status={status()!} now={now()} sessionID={sessionID} onGoOn={goOn} />}</>
-      ),
+      render: () => <>{status() && <Bar status={status()!} now={now()} shown={shown()} onGoOn={goOn} />}</>,
     });
     context.keymap.layer(() => ({
       mode: "global",

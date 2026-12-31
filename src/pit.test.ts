@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Limit } from "./limits.js";
 import { createPit, createShared, readSettings, type Ask, type Shared } from "./pit.js";
-import { BY_HAND, DEFAULT_SETTINGS, type Status } from "./types.js";
+import { BY_HAND, DEFAULT_SETTINGS, type Status, type Stop } from "./types.js";
 
 const START = Date.parse("2026-12-31T12:00:00Z");
 const HOUR = 3_600_000;
@@ -24,8 +24,12 @@ function open(limits: Limit[] | null | Error, file: string | null = null, shared
   const close = pit.open();
   /** Sends a request, and tells whether it left. */
   function send(sessionID: string, model = "Claude Opus 5.6 opus", key = "claude-agent") {
-    const request = { hasLeft: false };
-    void pit.gate({ sessionID, key, model, ask }).then(() => (request.hasLeft = true));
+    const request = { hasLeft: false, said: [] as string[] };
+    const announce = ({ untilMs }: Stop) => {
+      request.said.push(`until ${untilMs === null ? "you say so" : (untilMs - START) / HOUR}`);
+      return () => void request.said.push("over");
+    };
+    void pit.gate({ sessionID, key, model, ask, announce }).then(() => (request.hasLeft = true));
     return request;
   }
   const settle = () => Bun.sleep(5);
@@ -58,6 +62,7 @@ test("near the end every session waits, subagents too, and goes on after the res
       sinceMs: START,
       untilMs: START + 2 * HOUR,
       sessions: ["main", "child"],
+      asked: [],
     },
   ]);
 
@@ -84,6 +89,8 @@ test("a limit that is used up again right after its reset keeps them waiting", a
   await settle();
   expect(request.hasLeft).toBe(false);
   expect(pit.status().stops[0]).toMatchObject({ untilMs: START + 7 * HOUR, limit: { percent: 99 } });
+  // The new time is said too.
+  expect(request.said).toEqual(["until 2", "over", "until 7"]);
 });
 
 test("they go on also when nobody can tell the new numbers", async () => {
@@ -145,6 +152,8 @@ test("with two limits used up, waits for the later one and goes past both when t
   await settle();
   expect(request.hasLeft).toBe(true);
   expect(pit.status().stops).toEqual([]);
+  // The user knows, so there is nothing to warn about.
+  expect(pit.status().warnings).toEqual([]);
   // The next one doesn't ask again.
   const next = send("main");
   await settle();
@@ -159,7 +168,7 @@ test("a stop by hand holds every provider until the user goes on, also when the 
   const other = send("two", "GPT", "openai");
   await settle();
   expect([claude.hasLeft, other.hasLeft]).toEqual([false, false]);
-  expect(pit.status().stops).toEqual([{ key: BY_HAND, limit: null, sinceMs: START, untilMs: null, sessions: ["one", "two"] }]);
+  expect(pit.status().stops).toEqual([{ key: BY_HAND, limit: null, sinceMs: START, untilMs: null, sessions: ["one", "two"], asked: [] }]);
   await pit.tick();
   await pit.goOn();
   await settle();
@@ -177,6 +186,32 @@ test("an interrupted session leaves the stop, and the last one takes it away", a
   pit.forget("two");
   await pit.tick();
   expect(pit.status().stops).toEqual([]);
+});
+
+test("a request says that it waits, and takes it back however it ends", async () => {
+  const { pit, send, settle } = open([at(FIVE_HOURS, 98)]);
+  const [one, two] = [send("one"), send("two")];
+  await settle();
+  pit.forget("one");
+  await pit.goOn();
+  await settle();
+  expect([one.said, two.said]).toEqual([["until 2", "over"], ["until 2", "over"]]);
+  await pit.stop();
+  const byHand = send("three");
+  await settle();
+  expect(byHand.said).toEqual(["until you say so"]);
+});
+
+test("a question is known to every copy of the plugin, and answered once", async () => {
+  const shared = createShared();
+  const [one, other] = [open([at(FIVE_HOURS, 98)], null, shared), open([], null, shared)];
+  one.send("main");
+  await one.settle();
+  one.pit.addQuestion("frm_1", "main");
+  expect(other.pit.status().stops).toMatchObject([{ sessions: ["main"], asked: ["main"] }]);
+  expect(other.pit.takeQuestion("frm_1")).toBe("main");
+  expect(one.pit.takeQuestion("frm_1")).toBeUndefined();
+  expect(one.pit.status().stops).toMatchObject([{ asked: [] }]);
 });
 
 test("changing the settings lets go who no longer has to wait", async () => {
@@ -249,12 +284,28 @@ test("the settings, a stop by hand and what was let past survive a restart", asy
     await first.pit.stop();
 
     const second = open([at(FIVE_HOURS, 98)], file);
+    // A slow disk takes its time.
+    await second.pit.ready;
     const request = second.send("main");
     await second.settle();
     expect(second.pit.status()).toMatchObject({ settings: { stopAt: 95 }, stops: [{ key: BY_HAND, sinceMs: START }] });
     await second.pit.goOn();
     await second.settle();
     expect(request.hasLeft).toBe(true);
+  } finally {
+    await rm(folder, { recursive: true });
+  }
+});
+
+test("two choices at the same moment are both saved", async () => {
+  const folder = await mkdtemp(join(tmpdir(), "pitstop-"));
+  try {
+    const file = join(folder, "state.json");
+    const { pit } = open([], file);
+    await Promise.all([pit.change({ stopAt: 95 }), pit.stop(), pit.change({ maxWaitHours: 5 })]);
+    const { pit: next } = open([], file);
+    await next.ready;
+    expect(next.status()).toMatchObject({ settings: { stopAt: 95, maxWaitHours: 5 }, stops: [{ key: BY_HAND }] });
   } finally {
     await rm(folder, { recursive: true });
   }

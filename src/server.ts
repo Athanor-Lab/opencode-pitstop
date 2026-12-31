@@ -1,8 +1,9 @@
 import { Plugin } from "@opencode/plugin";
 import { readLimits } from "./limits.js";
 import { createPit, type Ask } from "./pit.js";
+import { createAsker, type Sessions } from "./question.js";
 import { Gauges, PitStop } from "./rpc.js";
-import { RPC_ID, type Settings } from "./types.js";
+import { RPC_ID, type Settings, type Stop } from "./types.js";
 
 const TICK_MS = 5_000;
 /** After these a session has no request any more. */
@@ -19,6 +20,7 @@ export default Plugin.define({
     const gauges = context.rpc(Gauges);
     const ask: Ask = async (id, maxAgeMs) => readLimits(await gauges.limits({ id, maxAgeMs }));
     const status = () => ({ ...pit.status() });
+    const asker = createAsker(pit, context.session as unknown as Sessions);
 
     const { events } = await context.rpc.register(PitStop, {
       status: async () => {
@@ -53,7 +55,8 @@ export default Plugin.define({
       const provider = providers?.data.find((item) => item.id === providerID);
       const name = models?.data.find((item) => item.providerID === providerID && item.id === id)?.name ?? "";
       const key = provider?.integrationID ?? providerID;
-      await pit.gate({ sessionID, key, model: `${name} ${id}`, ask });
+      const announce = (stop: Stop) => asker.ask(sessionID, stop);
+      await pit.gate({ sessionID, key, model: `${name} ${id}`, ask, announce });
     }
     // A compaction asks the model too.
     await context.session.hook("context", hold);
@@ -61,8 +64,10 @@ export default Plugin.define({
 
     void (async () => {
       for await (const { type, data } of context.event.subscribe({ signal: listening.signal })) {
-        const { sessionID } = (data ?? {}) as { sessionID?: string };
+        const { id, sessionID, answer } = (data ?? {}) as { id?: string; sessionID?: string; answer?: Record<string, unknown> };
         if (ENDINGS.has(type) && sessionID) pit.forget(sessionID);
+        else if (type === "form.replied" && id) void asker.hearReply(id, answer ?? {}).catch(() => {});
+        else if (type === "form.cancelled" && id) void asker.hearCancel(id).catch(() => {});
       }
     })().catch(() => {});
     const timer = setInterval(() => void pit.tick(), TICK_MS);

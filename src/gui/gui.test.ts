@@ -66,7 +66,7 @@ const all = (node: Node): Node[] => [node, ...node.children.filter(Boolean).flat
 const calm: Status = { settings: DEFAULT_SETTINGS, stops: [], warnings: [], isBlind: false };
 const stopped: Status = {
   ...calm,
-  stops: [{ key: "x", limit: { provider: "Claude", label: "5-hour limit", percent: 98 }, sinceMs: 0, untilMs: Date.now() + 7_800_000, sessions: ["main"] }],
+  stops: [{ key: "x", limit: { provider: "Claude", label: "5-hour limit", percent: 98 }, sinceMs: 0, untilMs: Date.now() + 7_800_000, sessions: ["main"], asked: [] }],
 };
 
 test("the bundle is up to date: run `bun run build:gui` after changing src", async () => {
@@ -85,9 +85,13 @@ test("the line is above the message box only during a stop, with a button to go 
   app.emit(stopped);
   const nodes = all(app.line());
   expect(nodes.find(({ type }) => type === "text")!.props["text"]).toStartWith("Claude's 5-hour limit is at 98%");
-  expect([app.toasts, app.notified]).toEqual([["Pit stop"], ["Pit stop"]]);
+  expect([app.toasts, app.notified]).toEqual([[], []]);
   nodes.find(({ type }) => type === "button")!.props["onPress"]();
   expect(app.world.asked.at(-1)).toBe("goOn");
+  app.emit({ ...stopped, stops: [{ ...stopped.stops[0]!, asked: ["main"] }] });
+  expect(all(app.line())).toHaveLength(1);
+  app.emit(calm);
+  expect(app.notified).toEqual(["Pit stop over"]);
 });
 
 test("the command stops, and then lets them go on", async () => {

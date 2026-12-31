@@ -31,6 +31,8 @@ export interface Stop {
   untilMs: number | null;
   /** The sessions that wait, subagents included. */
   sessions: string[];
+  /** The ones where a question on screen already says so. */
+  asked: string[];
 }
 
 /** A limit that is running out. */
