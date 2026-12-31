@@ -5,7 +5,7 @@ import { Bar } from "./bar.js";
 import { createTeller } from "./news.js";
 import { PitStop } from "./rpc.js";
 import { CHANGED_EVENT, RPC_ID, type Status } from "./types.js";
-import { choiceOf, settingsFor, STOP_CHOICES, WAIT_CHOICES } from "./words.js";
+import { choiceOf, nameOfLimit, RULE_CHOICES, ruleText, settingsFor, STOP_CHOICES } from "./words.js";
 
 const TICK_MS = 5_000;
 const TOAST_MS = 10_000;
@@ -54,22 +54,31 @@ export default Plugin.define({
     }
 
     async function choose(): Promise<void> {
-      const known = status()?.settings ?? (await ask(() => pit.status({})))?.settings;
+      const known = await ask(() => pit.status({}));
       if (!known) return;
       const stopAt = await context.ui.dialog.select({
-        title: "When should the agents stop?",
-        current: choiceOf(known),
+        title: "When should your work stop?",
+        current: choiceOf(known.settings),
         options: STOP_CHOICES,
       });
       if (stopAt === undefined) return;
-      const changed = await ask(() => pit.change(settingsFor(stopAt)));
-      if (!changed?.settings.isOn) return;
-      const maxWaitHours = await context.ui.dialog.select({
-        title: "How long can they wait for a reset?",
-        current: changed.settings.maxWaitHours,
-        options: WAIT_CHOICES,
-      });
-      if (maxWaitHours !== undefined) await ask(() => pit.change({ maxWaitHours }));
+      let changed = await ask(() => pit.change(settingsFor(stopAt)));
+      // One limit at a time, until Esc.
+      while (changed?.settings.isOn && changed.limits.length > 0) {
+        const { limits } = changed;
+        const name = await context.ui.dialog.select({
+          title: "Choose a limit, or Esc when done",
+          options: limits.map((limit) => ({ value: limit.name, title: nameOfLimit(limit), description: ruleText(limit.rule) })),
+        });
+        const limit = limits.find((item) => item.name === name);
+        if (!limit) return;
+        const rule = await context.ui.dialog.select({
+          title: `When ${nameOfLimit(limit)} is almost used up`,
+          current: limit.rule,
+          options: RULE_CHOICES.map(({ value, title }) => ({ value, title })),
+        });
+        if (rule !== undefined) changed = await ask(() => pit.change({ rules: { [limit.name]: rule } }));
+      }
     }
 
     void load();

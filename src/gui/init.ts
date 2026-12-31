@@ -4,7 +4,7 @@
  */
 import { createTeller } from "../news.js";
 import { CHANGED_EVENT, RPC_ID, type Settings, type Status } from "../types.js";
-import { choiceOf, lineOf, settingsFor, STOP_CHOICES, WAIT_CHOICES } from "../words.js";
+import { choiceOf, lineOf, nameOfLimit, RULE_CHOICES, settingsFor, STOP_CHOICES } from "../words.js";
 import type { Task, Ui, UiNode, WindowContext } from "./host.js";
 
 const TICK_S = 5;
@@ -75,14 +75,24 @@ module.exports = plugin.defineWindow((ctx) => {
     run: () => void ask(status?.stops.length ? "goOn" : "stop"),
   });
 
-  const choice = (id: string, title: string, description: string, value: number, options: typeof STOP_CHOICES, choose: (value: number) => void) =>
+  const choice = <T extends string | number>(
+    id: string,
+    title: string,
+    description: string,
+    value: T,
+    options: ReadonlyArray<{ value: T; title: string }>,
+    choose: (value: T) => void,
+  ) =>
     ui.settingsRow(
       { id, title, description },
       ui.select({
         label: title,
         value: String(value),
         options: options.map((option) => ({ value: String(option.value), label: option.title })),
-        onChange: (event: { value?: string }) => choose(Number(event.value)),
+        onChange: (event: { value?: string }) => {
+          const chosen = options.find((option) => String(option.value) === event.value);
+          if (chosen) choose(chosen.value);
+        },
       }),
     );
   ctx.AddSettingsPage({
@@ -93,23 +103,20 @@ module.exports = plugin.defineWindow((ctx) => {
     render: (view) =>
       view.Memo("settings", String(changed.Version()), () => {
         if (!status) return ui.text("Pit stop isn't running: add opencode-pitstop to opencode.jsonc", { size: 13, color: "text-weak" });
-        const { settings } = status;
+        const { settings, limits } = status;
         return ui.col({ w: "full" }, [
           choice(
             "stop-at",
-            "When the agents stop",
-            "They finish their current step first. You can also stop them yourself from the command palette.",
+            "When your work stops",
+            "It finishes the current step first. You can also stop it yourself from the command palette.",
             choiceOf(settings),
             STOP_CHOICES,
             (value) => change(settingsFor(value)),
           ),
-          choice(
-            "max-wait",
-            "How long they can wait",
-            "A limit that resets later than this only warns you.",
-            settings.maxWaitHours,
-            WAIT_CHOICES,
-            (value) => change({ maxWaitHours: value }),
+          ...(settings.isOn ? limits : []).map((limit) =>
+            choice(limit.name, nameOfLimit(limit), `${Math.round(limit.percent)}% used`, limit.rule, RULE_CHOICES, (rule) =>
+              change({ rules: { [limit.name]: rule } }),
+            ),
           ),
         ]);
       }),

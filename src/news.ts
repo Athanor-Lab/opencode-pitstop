@@ -21,7 +21,7 @@ export function createTeller() {
   function read(status: Status, nowMs: number, shown?: readonly string[]): News[] {
     const news: News[] = [];
     for (const warning of status.warnings) {
-      const name = `${warning.key} ${warning.label}`;
+      const { name } = warning;
       if (told.has(name) && told.get(name) === warning.resetsAtMs) continue;
       told.set(name, warning.resetsAtMs);
       news.push({ title: "Pit stop ahead", message: warningOf(warning, status.settings, nowMs), isForAway: false });

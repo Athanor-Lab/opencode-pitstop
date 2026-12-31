@@ -38,14 +38,15 @@ That's all. In the desktop app, choose **Enable** when it asks. Requires OpenCod
 | Command | What it does |
 | --- | --- |
 | `/pitstop` | Stops the agents after their current step, or lets them go on |
-| `/pitstop-settings` | Chooses when they stop by themselves, and how long they can wait |
+| `/pitstop-settings` | Chooses when they stop by themselves, and what each limit does |
 
 In the desktop app they are in the command palette, and the choices are in **Settings > Pit stop**. A choice holds in every window.
 
 ## When it stops, and when it doesn't
 
 - It stops at a limit that has a percentage and a reset time. A balance in dollars has neither, so it never stops for one.
-- It waits for up to 24 hours. A weekly limit that resets in four days only warns you, because nobody wants an agent that sleeps until Tuesday. You can choose from 5 hours to a week.
+- It stops for a limit that resets within 24 hours. A weekly limit that resets in four days only warns you, because nobody wants an agent that sleeps until Tuesday.
+- **Each limit can have its own rule:** the 5-hour one, the weekly one, or the one of a single model. In `/pitstop-settings` choose whether it stops within 24 hours of its reset, always, or never and only warns.
 - A limit that counts one model only stops the agents that use that model.
 - Enter never spends what is left by mistake: the first option is always to keep waiting. Esc shows the options, and a second Esc cancels the request.
 - After you let them go on, they aren't stopped again for the same limit until it resets.

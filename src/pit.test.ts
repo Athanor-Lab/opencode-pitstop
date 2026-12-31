@@ -43,7 +43,7 @@ test("a request leaves while there is enough left", async () => {
   const request = send("main");
   await settle();
   expect(request.hasLeft).toBe(true);
-  expect(pit.status()).toEqual({ settings: DEFAULT_SETTINGS, stops: [], warnings: [], isBlind: false });
+  expect(pit.status()).toMatchObject({ settings: DEFAULT_SETTINGS, stops: [], warnings: [], isBlind: false });
   // It didn't wait for newer numbers.
   expect(world.asked).toEqual([null, 300_000]);
 });
@@ -110,8 +110,59 @@ test("a limit that resets in days only warns", async () => {
   await settle();
   expect(request.hasLeft).toBe(true);
   expect(pit.status().warnings).toEqual([
-    { key: "claude-agent", provider: "Claude", label: "Weekly \u00b7 all models", percent: 98, resetsAtMs: START + 100 * HOUR, isStopping: false },
+    {
+      name: "claude-agent/week",
+      provider: "Claude",
+      label: "Weekly \u00b7 all models",
+      percent: 98,
+      resetsAtMs: START + 100 * HOUR,
+      isStopping: false,
+      rule: "soon",
+    },
   ]);
+});
+
+test("each limit has its own rule", async () => {
+  const { pit, send, settle, world } = open([at(FIVE_HOURS, 98), at(WEEK, 98), at(FABLE, 10)]);
+  await pit.change({ rules: { "claude-agent/five": "never" } });
+  const first = send("one");
+  await settle();
+  // Nobody waits: one only warns, and the other resets in days.
+  expect(first.hasLeft).toBe(true);
+  expect(pit.status().warnings).toMatchObject([{ rule: "never", isStopping: false }, { rule: "soon", isStopping: false }]);
+
+  await pit.change({ rules: { "claude-agent/week": "always" } });
+  expect(pit.status().settings.rules).toEqual({ "claude-agent/five": "never", "claude-agent/week": "always" });
+  const second = send("two");
+  await settle();
+  expect(second.hasLeft).toBe(false);
+  expect(pit.status().stops).toMatchObject([{ key: "claude-agent/week", untilMs: START + 100 * HOUR }]);
+
+  // Back to what it does by itself.
+  await pit.change({ rules: { "claude-agent/week": "soon" } });
+  await settle();
+  expect(second.hasLeft).toBe(true);
+  expect(pit.status().settings.rules).toEqual({ "claude-agent/five": "never" });
+  // In its last day the week is worth waiting for.
+  world.now = START + 80 * HOUR;
+  const third = send("three");
+  await settle();
+  expect(third.hasLeft).toBe(false);
+});
+
+test("tells the limits that the user has, and no longer one that is gone", async () => {
+  const { pit, send, settle, world } = open([at(FIVE_HOURS, 10), at(FABLE, 0)]);
+  expect(pit.status().limits).toEqual([]);
+  await pit.look("claude-agent", async () => ({ provider: "Claude", limits: [at(FIVE_HOURS, 10), at(FABLE, 0)] }));
+  await pit.change({ rules: { "claude-agent/fable": "always" } });
+  expect(pit.status().limits).toEqual([
+    { name: "claude-agent/five", provider: "Claude", label: "5-hour limit", percent: 10, resetsAtMs: START + 2 * HOUR, rule: "soon" },
+    { name: "claude-agent/fable", provider: "Claude", label: "Weekly \u00b7 Fable", percent: 0, resetsAtMs: START + 5 * HOUR, rule: "always" },
+  ]);
+  world.limits = [at(WEEK, 20)];
+  send("main");
+  await settle();
+  expect(pit.status().limits.map(({ name }) => name)).toEqual(["claude-agent/week"]);
 });
 
 test("warns before stopping, and forgets the warning after the reset", async () => {
@@ -215,7 +266,7 @@ test("a question is known to every copy of the plugin, and answered once", async
 });
 
 test("changing the settings lets go who no longer has to wait", async () => {
-  for (const change of [{ isOn: false }, { stopAt: 99 }, { maxWaitHours: 1 }]) {
+  for (const change of [{ isOn: false }, { stopAt: 99 }, { rules: { "claude-agent/five": "never" as const } }]) {
     const { pit, send, settle } = open([at(FIVE_HOURS, 98)]);
     const request = send("main");
     await settle();
@@ -302,10 +353,10 @@ test("two choices at the same moment are both saved", async () => {
   try {
     const file = join(folder, "state.json");
     const { pit } = open([], file);
-    await Promise.all([pit.change({ stopAt: 95 }), pit.stop(), pit.change({ maxWaitHours: 5 })]);
+    await Promise.all([pit.change({ stopAt: 95 }), pit.stop(), pit.change({ rules: { week: "always" } })]);
     const { pit: next } = open([], file);
     await next.ready;
-    expect(next.status()).toMatchObject({ settings: { stopAt: 95, maxWaitHours: 5 }, stops: [{ key: BY_HAND }] });
+    expect(next.status()).toMatchObject({ settings: { stopAt: 95, rules: { week: "always" } }, stops: [{ key: BY_HAND }] });
   } finally {
     await rm(folder, { recursive: true });
   }
@@ -327,6 +378,8 @@ test("tells each change once, to the last who listens", async () => {
 
 test("settings that make no sense become the default ones", () => {
   expect(readSettings(undefined)).toEqual(DEFAULT_SETTINGS);
-  expect(readSettings({ stopAt: 900, maxWaitHours: Number.NaN })).toEqual(DEFAULT_SETTINGS);
+  expect(readSettings({ stopAt: 900, rules: { a: "soon", b: "sometimes" as never } })).toEqual(DEFAULT_SETTINGS);
+  expect(readSettings({ stopAt: Number.NaN, rules: null as never })).toEqual(DEFAULT_SETTINGS);
+  expect(readSettings({ rules: { a: "always", b: "never" } }).rules).toEqual({ a: "always", b: "never" });
   expect(readSettings({ isOn: false, stopAt: 80 })).toEqual({ ...DEFAULT_SETTINGS, isOn: false, stopAt: 80 });
 });

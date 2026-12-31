@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { buildGui, OUTPUT } from "../../scripts/build-gui.js";
-import { CHANGED_EVENT, DEFAULT_SETTINGS, type Status } from "../types.js";
+import { CHANGED_EVENT, DEFAULT_SETTINGS, type KnownLimit, type Status } from "../types.js";
 
 const ROOT = join(import.meta.dir, "..", "..");
 type Node = { type: string; props: Record<string, any>; children: Node[] };
@@ -63,7 +63,11 @@ async function start(first: Status | null) {
 }
 
 const all = (node: Node): Node[] => [node, ...node.children.filter(Boolean).flatMap(all)];
-const calm: Status = { settings: DEFAULT_SETTINGS, stops: [], warnings: [], isBlind: false };
+const LIMITS: KnownLimit[] = [
+  { name: "claude-agent/five", provider: "Claude", label: "5-hour limit", percent: 12, resetsAtMs: 0, rule: "soon" },
+  { name: "claude-agent/fable", provider: "Claude", label: "Weekly \u00b7 Fable", percent: 0, resetsAtMs: 0, rule: "never" },
+];
+const calm: Status = { settings: DEFAULT_SETTINGS, stops: [], warnings: [], limits: LIMITS, isBlind: false };
 const stopped: Status = {
   ...calm,
   stops: [{ key: "x", limit: { provider: "Claude", label: "5-hour limit", percent: 98 }, sinceMs: 0, untilMs: Date.now() + 7_800_000, sessions: ["main"], asked: [] }],
@@ -103,13 +107,21 @@ test("the command stops, and then lets them go on", async () => {
   expect(app.world.asked.at(-1)).toBe("goOn");
 });
 
-test("the settings page changes when to stop and how long to wait", async () => {
+test("the settings page changes when to stop, and the rule of each limit", async () => {
   const app = await start(calm);
-  const selects = all(app.page()).filter(({ type }) => type === "select");
-  expect(selects.map(({ props }) => props["value"])).toEqual(["97", "24"]);
+  const rows = () => all(app.page());
+  const selects = rows().filter(({ type }) => type === "select");
+  expect(selects.map(({ props }) => [props["label"], props["value"]])).toEqual([
+    ["When your work stops", "97"],
+    ["Claude's 5-hour limit", "soon"],
+    ["Claude's weekly limit for Fable", "never"],
+  ]);
+  selects[1]!.props["onChange"]({ value: "always" });
+  selects[2]!.props["onChange"]({ value: "something else" });
   selects[0]!.props["onChange"]({ value: "0" });
-  selects[1]!.props["onChange"]({ value: "72" });
-  expect(app.world.asked.slice(-2)).toEqual([["change", { isOn: false }], ["change", { maxWaitHours: 72 }]]);
+  expect(app.world.asked.slice(-2)).toEqual([["change", { rules: { "claude-agent/five": "always" } }], ["change", { isOn: false }]]);
+  app.emit({ ...calm, settings: { ...DEFAULT_SETTINGS, isOn: false } });
+  expect(rows().filter(({ type }) => type === "select")).toHaveLength(1);
 });
 
 test("says when the server part isn't there", async () => {
