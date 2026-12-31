@@ -40,13 +40,19 @@ test("there is no line where a question already tells it", () => {
   expect(lineOf(status([asked]), NOW, ["other"])?.isStop).toBe(true);
 });
 
-test("the question says that nothing runs, until when, and what can be done", () => {
+test("a stopped request says until when, and that there is nothing to do", () => {
   expect(questionOf(stop(), NOW)).toMatchObject({
-    text: "Your request has been stopped until 14:10.\nClaude's 5-hour limit is at 98%. Nothing is running. It goes on by itself when the limit resets, so you can leave this open.",
-    options: [{ label: "Go on now" }, { label: "Cancel the request" }],
+    text: "Your request has been stopped until 14:10.\nClaude's 5-hour limit is almost used up. You don't have to do anything: it goes on by itself.",
+    options: [{ label: "Show the options" }],
   });
+  const labels = (percent: number) =>
+    questionOf(stop({ limit: { provider: "Claude", label: "5-hour limit", percent } }), NOW, true).options.map(({ label, description }) => `${label}: ${description}`);
+  // Enter, which takes the first one, changes nothing.
+  expect(labels(97.6)).toEqual(["Keep waiting: It goes on by itself at 14:10", "Go on now: Uses the last 2% of the limit", "Cancel the request: Nothing is sent"]);
+  expect(labels(100)[1]).toBe("Go on now: The limit is used up, so it can fail");
   expect(questionOf(stop({ limit: null, untilMs: null }), NOW)).toMatchObject({
-    text: "Your request has been stopped.\nYou stopped the agents. Nothing is running. It waits here until you let it go on.",
+    text: "Your request has been stopped.\nYou used /pitstop, so it waits here until you let it go on.",
+    options: [{ label: "Go on now" }, { label: "Cancel the request" }],
   });
 });
 
@@ -58,9 +64,9 @@ test("says what is missing, but a stop is more important", () => {
 test("a warning tells what is going to happen", () => {
   const warning = { key: "claude-agent", provider: "Claude", label: "Weekly \u00b7 all models", percent: 91 };
   const tell = (resetsAtMs: number | null, isStopping: boolean) => warningOf({ ...warning, resetsAtMs, isStopping }, DEFAULT_SETTINGS, NOW);
-  expect(tell(NOW + 2 * HOUR, true)).toBe("Claude's weekly limit is at 91%. At 97% the agents stop, and go on at 14:00.");
-  expect(tell(NOW + 112 * HOUR, false)).toBe("Claude's weekly limit is at 91%. It resets in 4d 16h, too late to wait, so the agents won't stop.");
-  expect(tell(null, false)).toBe("Claude's weekly limit is at 91%. Nobody knows when it resets, so the agents won't stop.");
+  expect(tell(NOW + 2 * HOUR, true)).toBe("Claude's weekly limit is at 91%. At 97% your work stops, and goes on by itself at 14:00.");
+  expect(tell(NOW + 112 * HOUR, false)).toBe("Claude's weekly limit is at 91%. It resets in 4d 16h, too late to wait, so your work won't stop for it.");
+  expect(tell(null, false)).toBe("Claude's weekly limit is at 91%. Nobody knows when it resets, so your work won't stop for it.");
   expect(warningOf({ ...warning, label: "Weekly \u00b7 Fable", resetsAtMs: null, isStopping: false }, DEFAULT_SETTINGS, NOW)).toStartWith("Claude's weekly limit for Fable");
 });
 

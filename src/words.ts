@@ -20,24 +20,40 @@ export function lineOf(status: Status, nowMs: number, shown: readonly string[] =
   return null;
 }
 
+export const OPTIONS = "options";
+export const WAIT = "wait";
 export const GO_ON = "go-on";
 export const CANCEL = "cancel";
 
-/** What a session says while its request waits. It stays still, so it doesn't count down. */
-export function questionOf(stop: Stop, nowMs: number) {
+/**
+ * What a session says while its request waits. There is nothing to do, so the choices stay behind
+ * one more step, for who looks for them. It stays still, so it doesn't count down.
+ */
+export function questionOf(stop: Stop, nowMs: number, hasOptions = false) {
   const { limit, untilMs } = stop;
+  // Not in the title, because the desktop app doesn't show it.
+  const say = (first: string, second: string) => `${first}\n${second}`;
+  const cancel = { value: CANCEL, label: "Cancel the request", description: "Nothing is sent" };
+  if (!limit || untilMs === null)
+    return {
+      text: say("Your request has been stopped.", "You used /pitstop, so it waits here until you let it go on."),
+      options: [{ value: GO_ON, label: "Go on now", description: "With everything else that you stopped" }, cancel],
+    };
+  const time = clockOf(untilMs, nowMs);
+  const stopped = `Your request has been stopped until ${time}.`;
+  if (!hasOptions)
+    return {
+      text: say(stopped, `${limit.provider}'s ${labelOf(limit.label)} is almost used up. You don't have to do anything: it goes on by itself.`),
+      options: [{ value: OPTIONS, label: "Show the options", description: "Only if you don't want to wait" }],
+    };
+  const left = Math.round(100 - limit.percent);
   return {
-    title: "Pit stop",
-    // Not in the title, because the desktop app doesn't show it.
-    text: [
-      `Your request has been stopped${untilMs === null ? "" : ` until ${clockOf(untilMs, nowMs)}`}.`,
-      limit
-        ? `${reasonOf(stop)}. Nothing is running. It goes on by itself when the limit resets, so you can leave this open.`
-        : "You stopped the agents. Nothing is running. It waits here until you let it go on.",
-    ].join("\n"),
+    text: say(stopped, "What would you like to do?"),
+    // The first one is what Enter does.
     options: [
-      { value: GO_ON, label: "Go on now", description: limit ? "Use what is left of the limit" : "Every stopped agent goes on" },
-      { value: CANCEL, label: "Cancel the request", description: "The same as Esc" },
+      { value: WAIT, label: "Keep waiting", description: `It goes on by itself at ${time}` },
+      { value: GO_ON, label: "Go on now", description: left > 0 ? `Uses the last ${left}% of the limit` : "The limit is used up, so it can fail" },
+      cancel,
     ],
   };
 }
@@ -62,9 +78,9 @@ function waitingOf({ sessions }: Stop): string {
 export function warningOf({ provider, label, percent, resetsAtMs, isStopping }: Warning, settings: Settings, nowMs: number): string {
   const start = `${provider}'s ${labelOf(label)} is at ${percentOf(percent)}.`;
   if (isStopping && resetsAtMs !== null)
-    return `${start} At ${settings.stopAt}% the agents stop, and go on at ${clockOf(resetsAtMs, nowMs)}.`;
-  if (resetsAtMs === null) return `${start} Nobody knows when it resets, so the agents won't stop.`;
-  return `${start} It resets in ${spanOf(resetsAtMs - nowMs)}, too late to wait, so the agents won't stop.`;
+    return `${start} At ${settings.stopAt}% your work stops, and goes on by itself at ${clockOf(resetsAtMs, nowMs)}.`;
+  if (resetsAtMs === null) return `${start} Nobody knows when it resets, so your work won't stop for it.`;
+  return `${start} It resets in ${spanOf(resetsAtMs - nowMs)}, too late to wait, so your work won't stop for it.`;
 }
 
 /** "5-hour limit" stays as it is, and "Weekly · all models" becomes "weekly limit". */

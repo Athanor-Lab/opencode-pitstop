@@ -33,10 +33,10 @@ function waitingOf({ sessions }) {
 function warningOf({ provider, label, percent, resetsAtMs, isStopping }, settings, nowMs) {
   const start = `${provider}'s ${labelOf(label)} is at ${percentOf(percent)}.`;
   if (isStopping && resetsAtMs !== null)
-    return `${start} At ${settings.stopAt}% the agents stop, and go on at ${clockOf(resetsAtMs, nowMs)}.`;
+    return `${start} At ${settings.stopAt}% your work stops, and goes on by itself at ${clockOf(resetsAtMs, nowMs)}.`;
   if (resetsAtMs === null)
-    return `${start} Nobody knows when it resets, so the agents won't stop.`;
-  return `${start} It resets in ${spanOf(resetsAtMs - nowMs)}, too late to wait, so the agents won't stop.`;
+    return `${start} Nobody knows when it resets, so your work won't stop for it.`;
+  return `${start} It resets in ${spanOf(resetsAtMs - nowMs)}, too late to wait, so your work won't stop for it.`;
 }
 function labelOf(label) {
   const [first = "", ...others] = label.split("·").map((part) => part.trim());
