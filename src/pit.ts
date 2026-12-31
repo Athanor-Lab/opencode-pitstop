@@ -53,6 +53,12 @@ interface Entry {
   isChecking: boolean;
 }
 
+export interface Question {
+  sessionID: string;
+  /** It shows what the user can do, and not only that there is nothing to do. */
+  hasOptions: boolean;
+}
+
 interface Saved {
   settings: Settings;
   byHandSinceMs: number | null;
@@ -72,8 +78,8 @@ export interface Shared {
   told: string;
   loading: Promise<void> | null;
   saving: Promise<void>;
-  /** The sessions that have a question on screen, by the question's ID. */
-  questions: Map<string, string>;
+  /** The questions on screen, by their ID. */
+  questions: Map<string, Question>;
 }
 
 export const createShared = (): Shared => ({
@@ -90,7 +96,7 @@ export const createShared = (): Shared => ({
 });
 
 /** OpenCode loads the plugin again for each folder, so the only common place is the process. Count up when `Shared` changes. */
-const SHARED_KEY = Symbol.for("opencode-pitstop/3");
+const SHARED_KEY = Symbol.for("opencode-pitstop/4");
 const processWide = globalThis as { [SHARED_KEY]?: Shared };
 
 interface Options {
@@ -155,22 +161,35 @@ export function createPit({
 
   function viewOf({ stop, waiting }: Entry): Stop {
     const sessions = [...waiting.keys()];
-    const asked = new Set(questions.values());
+    const asked = new Set([...questions.values()].map((question) => question.sessionID));
     return { ...stop, sessions, asked: sessions.filter((id) => asked.has(id)) };
   }
 
   /** Remembers a question, also for a copy of the plugin that didn't ask it. */
-  function addQuestion(id: string, sessionID: string): void {
-    questions.set(id, sessionID);
+  function addQuestion(id: string, question: Question): void {
+    questions.set(id, question);
     tell();
   }
 
-  /** The session of a question that was answered or closed, once. */
-  function takeQuestion(id: string): string | undefined {
-    const sessionID = questions.get(id);
+  /** A question that was answered or closed, once. */
+  function takeQuestion(id: string): Question | undefined {
+    const question = questions.get(id);
     questions.delete(id);
     tell();
-    return sessionID;
+    return question;
+  }
+
+  /** The questions a session still has, which then belong to the caller. */
+  function takeQuestionsOf(sessionID: string): string[] {
+    const ids = [...questions].filter(([, question]) => question.sessionID === sessionID).map(([id]) => id);
+    ids.forEach(takeQuestion);
+    return ids;
+  }
+
+  /** Why a session waits, if it does. */
+  function stopOf(sessionID: string): Stop | undefined {
+    const entry = [...stops.values()].find(({ waiting }) => waiting.has(sessionID));
+    return entry && viewOf(entry);
   }
 
   /** The stop where a request has to wait. Limits that reset later come first. */
@@ -375,7 +394,7 @@ export function createPit({
     await rename(partial, path);
   }
 
-  return { open, gate, stop, goOn, change, forget, tick, status, listen, addQuestion, takeQuestion, ready: loading };
+  return { open, gate, stop, goOn, change, forget, tick, status, listen, addQuestion, takeQuestion, takeQuestionsOf, stopOf, ready: loading };
 }
 
 export type Pit = ReturnType<typeof createPit>;

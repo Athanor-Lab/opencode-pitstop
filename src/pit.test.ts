@@ -207,9 +207,9 @@ test("a question is known to every copy of the plugin, and answered once", async
   const [one, other] = [open([at(FIVE_HOURS, 98)], null, shared), open([], null, shared)];
   one.send("main");
   await one.settle();
-  one.pit.addQuestion("frm_1", "main");
+  one.pit.addQuestion("frm_1", { sessionID: "main", hasOptions: false });
   expect(other.pit.status().stops).toMatchObject([{ sessions: ["main"], asked: ["main"] }]);
-  expect(other.pit.takeQuestion("frm_1")).toBe("main");
+  expect(other.pit.takeQuestion("frm_1")).toMatchObject({ sessionID: "main" });
   expect(one.pit.takeQuestion("frm_1")).toBeUndefined();
   expect(one.pit.status().stops).toMatchObject([{ asked: [] }]);
 });
