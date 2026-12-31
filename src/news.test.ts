@@ -4,7 +4,7 @@ import { DEFAULT_SETTINGS, type Status } from "./types.js";
 
 const NOW = new Date(2026, 11, 31, 12, 0).getTime();
 const HOUR = 3_600_000;
-const status = (changes: Partial<Status> = {}): Status => ({ settings: DEFAULT_SETTINGS, stops: [], warnings: [], isBlind: false, ...changes });
+const status = (changes: Partial<Status> = {}): Status => ({ settings: DEFAULT_SETTINGS, stops: [], warnings: [], limits: [], isBlind: false, ...changes });
 const STOP = {
   key: "claude-agent/five",
   limit: { provider: "Claude", label: "5-hour limit", percent: 98 },
@@ -13,7 +13,7 @@ const STOP = {
   sessions: ["main"],
   asked: ["main"],
 };
-const WARNING = { key: "claude-agent", provider: "Claude", label: "5-hour limit", percent: 91, resetsAtMs: NOW + 2 * HOUR, isStopping: true };
+const WARNING = { name: "claude-agent/five", rule: "soon" as const, provider: "Claude", label: "5-hour limit", percent: 91, resetsAtMs: NOW + 2 * HOUR, isStopping: true };
 const titles = (news: Array<{ title: string }>) => news.map(({ title }) => title);
 
 test("tells a warning once for each reset", () => {

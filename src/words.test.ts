@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { BY_HAND, DEFAULT_SETTINGS, type Status, type Stop } from "./types.js";
-import { choiceOf, clockOf, lineOf, questionOf, settingsFor, spanOf, STOP_CHOICES, WAIT_CHOICES, warningOf } from "./words.js";
+import { choiceOf, clockOf, lineOf, nameOfLimit, questionOf, RULE_CHOICES, ruleText, settingsFor, spanOf, STOP_CHOICES, warningOf } from "./words.js";
 
 const NOW = new Date(2026, 11, 31, 12, 0).getTime();
 const HOUR = 3_600_000;
@@ -13,7 +13,7 @@ const stop = (changes: Partial<Stop> = {}): Stop => ({
   asked: [],
   ...changes,
 });
-const status = (stops: Stop[], isBlind = false): Status => ({ settings: DEFAULT_SETTINGS, stops, warnings: [], isBlind });
+const status = (stops: Stop[], isBlind = false): Status => ({ settings: DEFAULT_SETTINGS, stops, warnings: [], limits: [], isBlind });
 const text = (stops: Stop[], sessionID?: string, now = NOW) => lineOf(status(stops), now, sessionID ? [sessionID] : [])?.text;
 
 test("the line tells why, until when and who waits", () => {
@@ -62,11 +62,14 @@ test("says what is missing, but a stop is more important", () => {
 });
 
 test("a warning tells what is going to happen", () => {
-  const warning = { key: "claude-agent", provider: "Claude", label: "Weekly \u00b7 all models", percent: 91 };
+  const warning = { name: "claude-agent/week", rule: "soon" as const, provider: "Claude", label: "Weekly \u00b7 all models", percent: 91 };
   const tell = (resetsAtMs: number | null, isStopping: boolean) => warningOf({ ...warning, resetsAtMs, isStopping }, DEFAULT_SETTINGS, NOW);
   expect(tell(NOW + 2 * HOUR, true)).toBe("Claude's weekly limit is at 91%. At 97% your work stops, and goes on by itself at 14:00.");
-  expect(tell(NOW + 112 * HOUR, false)).toBe("Claude's weekly limit is at 91%. It resets in 4d 16h, too late to wait, so your work won't stop for it.");
+  expect(tell(NOW + 112 * HOUR, false)).toBe("Claude's weekly limit is at 91%. It resets in 4d 16h, too late to wait, so your work won't stop for it. /pitstop-settings can change that.");
   expect(tell(null, false)).toBe("Claude's weekly limit is at 91%. Nobody knows when it resets, so your work won't stop for it.");
+  expect(warningOf({ ...warning, resetsAtMs: NOW + HOUR, isStopping: false, rule: "never" }, DEFAULT_SETTINGS, NOW)).toBe(
+    "Claude's weekly limit is at 91%. You chose only to be warned about it.",
+  );
   expect(warningOf({ ...warning, label: "Weekly \u00b7 Fable", resetsAtMs: null, isStopping: false }, DEFAULT_SETTINGS, NOW)).toStartWith("Claude's weekly limit for Fable");
 });
 
@@ -77,6 +80,12 @@ test("times", () => {
 
 test("the choices hold the default settings, and can be read back", () => {
   expect(STOP_CHOICES.filter(({ title }) => title.endsWith("(default)"))).toEqual([{ value: 97, title: "At 97% of a limit (default)" }]);
-  expect(WAIT_CHOICES.map(({ title }) => title)).toEqual(["5 hours", "12 hours", "24 hours (default)", "3 days", "A week"]);
+  expect(RULE_CHOICES.map(({ title }) => title)).toEqual([
+    "Stop if it resets within 24 hours (default)",
+    "Always stop, and wait",
+    "Never stop, only warn me",
+  ]);
+  expect(ruleText("always")).toBe("always stops");
+  expect(nameOfLimit({ provider: "Claude", label: "Weekly \u00b7 Fable" })).toBe("Claude's weekly limit for Fable");
   for (const { value } of STOP_CHOICES) expect(choiceOf({ ...DEFAULT_SETTINGS, ...settingsFor(value) })).toBe(value);
 });

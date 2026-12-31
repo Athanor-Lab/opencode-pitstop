@@ -1,4 +1,4 @@
-import type { Settings } from "./types.js";
+import { SOON_HOURS, type Rule } from "./types.js";
 
 /** One limit of a provider, as opencode-gauges tells it. */
 export interface Limit {
@@ -56,10 +56,9 @@ export function limitsFor(limits: readonly Limit[], model: string): Limit[] {
 
 const plain = (text: string) => text.toLowerCase().replace(/[^a-z0-9]/g, "");
 
-/** Whether a limit is worth waiting for: almost used up, and back soon enough. */
-export function isOver(limit: Limit, settings: Settings, nowMs: number): boolean {
-  const { percent, resetsAtMs } = limit;
-  if (percent < settings.stopAt || resetsAtMs === null) return false;
+/** Whether the agents have to wait for a limit: it's almost used up, and its rule says so. */
+export function isOver({ percent, resetsAtMs }: Pick<Limit, "percent" | "resetsAtMs">, rule: Rule, stopAt: number, nowMs: number): boolean {
   // After its reset a percentage is old news.
-  return resetsAtMs > nowMs && resetsAtMs - nowMs <= settings.maxWaitHours * 3_600_000;
+  if (rule === "never" || percent < stopAt || resetsAtMs === null || resetsAtMs <= nowMs) return false;
+  return rule === "always" || resetsAtMs - nowMs <= SOON_HOURS * 3_600_000;
 }

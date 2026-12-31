@@ -2,7 +2,18 @@ import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { isOver, limitsFor, type Limit, type Limits } from "./limits.js";
-import { BY_HAND, DEFAULT_SETTINGS, WARN_BEFORE, type Settings, type Status, type Stop, type Warning } from "./types.js";
+import {
+  BY_HAND,
+  DEFAULT_SETTINGS,
+  RULES,
+  WARN_BEFORE,
+  type KnownLimit,
+  type Rule,
+  type Settings,
+  type Status,
+  type Stop,
+  type Warning,
+} from "./types.js";
 
 const STATE_FILE = join(process.env["XDG_STATE_HOME"] || join(homedir(), ".local", "state"), "opencode-pitstop", "state.json");
 
@@ -71,7 +82,9 @@ export interface Shared {
   /** How many folders have the plugin open. */
   open: number;
   stops: Map<string, Entry>;
-  warnings: Map<string, Warning>;
+  warnings: Map<string, Omit<Warning, "rule">>;
+  /** The limits of each provider, by what signs in to it. */
+  seen: Map<string, Array<Omit<KnownLimit, "rule">>>;
   listeners: Array<(status: Status) => void>;
   saved: Saved;
   failures: number;
@@ -86,6 +99,7 @@ export const createShared = (): Shared => ({
   open: 0,
   stops: new Map(),
   warnings: new Map(),
+  seen: new Map(),
   listeners: [],
   saved: { settings: DEFAULT_SETTINGS, byHandSinceMs: null, passes: {} },
   failures: 0,
@@ -96,7 +110,7 @@ export const createShared = (): Shared => ({
 });
 
 /** OpenCode loads the plugin again for each folder, so the only common place is the process. Count up when `Shared` changes. */
-const SHARED_KEY = Symbol.for("opencode-pitstop/4");
+const SHARED_KEY = Symbol.for("opencode-pitstop/5");
 const processWide = globalThis as { [SHARED_KEY]?: Shared };
 
 interface Options {
@@ -114,7 +128,7 @@ export function createPit({
   now = Date.now,
   closingMs = CLOSING_MS,
 }: Options = {}) {
-  const { stops, warnings, listeners, questions } = shared;
+  const { stops, warnings, seen, listeners, questions } = shared;
   const loading = (shared.loading ??= load());
 
   /** Keeps the pit open until the returned function is called. When everyone has closed it, nobody is left waiting. */
@@ -205,7 +219,7 @@ export function createPit({
     const limits = limitsFor(known.limits, model);
     for (const limit of limits) warn(key, known.provider, limit);
     const over = limits
-      .filter((limit) => isOver(limit, shared.saved.settings, now()) && !hasPass(nameOf(key, limit)))
+      .filter((limit) => mustWait(nameOf(key, limit), limit) && !hasPass(nameOf(key, limit)))
       .sort((left, right) => right.resetsAtMs! - left.resetsAtMs!);
     const [last] = over;
     if (!last) return void tell();
@@ -233,6 +247,14 @@ export function createPit({
     try {
       const answer = await Promise.race([ask(key, maxAgeMs), late]);
       shared.failures = 0;
+      if (answer) {
+        const { provider, limits } = answer;
+        const known = limits.map((limit) => {
+          const { label, percent, resetsAtMs } = limit;
+          return { name: nameOf(key, limit), provider, label, percent, resetsAtMs };
+        });
+        seen.set(key, known);
+      }
       return answer;
     } catch {
       shared.failures++;
@@ -247,11 +269,18 @@ export function createPit({
     const { label, percent, resetsAtMs } = limit;
     const isOld = resetsAtMs !== null && resetsAtMs <= now();
     if (percent < shared.saved.settings.stopAt - WARN_BEFORE || isOld || hasPass(name)) return void warnings.delete(name);
-    const isStopping = isOver({ ...limit, percent: 100 }, shared.saved.settings, now());
-    warnings.set(name, { key, provider, label, percent, resetsAtMs, isStopping });
+    warnings.set(name, { name, provider, label, percent, resetsAtMs, isStopping: mustWait(name, { ...limit, percent: 100 }) });
   }
 
   const nameOf = (key: string, limit: Limit) => `${key}/${limit.id}`;
+  const ruleOf = (name: string): Rule => shared.saved.settings.rules[name] ?? "soon";
+  const mustWait = (name: string, limit: Pick<Limit, "percent" | "resetsAtMs">) =>
+    isOver(limit, ruleOf(name), shared.saved.settings.stopAt, now());
+
+  /** Learns a provider's limits from what opencode-gauges already knows, to choose their rules. */
+  async function look(key: string, ask: Ask): Promise<void> {
+    await askSafely(ask, key, null);
+  }
   const hasPass = (name: string) => (shared.saved.passes[name] ?? 0) > now();
 
   /** Lets everyone go whose limit has reset. Call it now and then: a computer that slept would miss a timer. */
@@ -276,7 +305,7 @@ export function createPit({
     if (stops.get(name) !== entry) return;
     const limit = known?.limits.find(({ id }) => id === source.limitID);
     // Used up again already, from another computer for example.
-    if (limit && isOver(limit, shared.saved.settings, now())) {
+    if (limit && mustWait(name, limit)) {
       stop.untilMs = limit.resetsAtMs;
       stop.limit.percent = limit.percent;
       for (const waiter of entry.waiting.values()) waiter.renew();
@@ -319,16 +348,22 @@ export function createPit({
     await saving;
   }
 
-  async function change(changes: Partial<Settings>): Promise<void> {
+  /** The given rules are added to the others. */
+  async function change({ rules, ...changes }: Partial<Settings>): Promise<void> {
     await loading;
-    const settings = readSettings({ ...shared.saved.settings, ...changes });
+    const known = shared.saved.settings;
+    const settings = readSettings({ ...known, ...changes, rules: { ...known.rules, ...rules } });
     const saving = save({ ...shared.saved, settings });
-    for (const [name, { stop, source }] of stops) {
-      if (!source || !stop.limit) continue;
-      const limit = { id: "", isSingleModel: false, label: "", percent: stop.limit.percent, resetsAtMs: stop.untilMs };
-      if (!settings.isOn || !isOver(limit, settings, Math.min(now(), stop.untilMs! - 1))) release(name);
+    for (const [name, { stop }] of stops) {
+      if (!stop.limit || stop.untilMs === null) continue;
+      // One that is just resetting is up to `tick`.
+      const limit = { percent: stop.limit.percent, resetsAtMs: Math.max(stop.untilMs, now() + 1) };
+      if (!settings.isOn || !mustWait(name, limit)) release(name);
     }
-    if (!settings.isOn) warnings.clear();
+    for (const [name, warning] of warnings) {
+      if (!settings.isOn || warning.percent < settings.stopAt - WARN_BEFORE) warnings.delete(name);
+      else warning.isStopping = mustWait(name, { ...warning, percent: 100 });
+    }
     tell();
     await saving;
   }
@@ -343,7 +378,8 @@ export function createPit({
     return {
       settings: shared.saved.settings,
       stops: [...stops.values()].map(viewOf),
-      warnings: [...warnings].filter(([name]) => !stops.has(name)).map(([, warning]) => warning),
+      warnings: [...warnings.values()].filter(({ name }) => !stops.has(name)).map((warning) => ({ ...warning, rule: ruleOf(warning.name) })),
+      limits: [...seen.values()].flat().map((limit) => ({ ...limit, rule: ruleOf(limit.name) })),
       isBlind: shared.saved.settings.isOn && shared.failures >= PATIENCE,
     };
   }
@@ -394,7 +430,7 @@ export function createPit({
     await rename(partial, path);
   }
 
-  return { open, gate, stop, goOn, change, forget, tick, status, listen, addQuestion, takeQuestion, takeQuestionsOf, stopOf, ready: loading };
+  return { open, gate, look, stop, goOn, change, forget, tick, status, listen, addQuestion, takeQuestion, takeQuestionsOf, stopOf, ready: loading };
 }
 
 export type Pit = ReturnType<typeof createPit>;
@@ -406,6 +442,7 @@ export function readSettings(value: Partial<Settings> | undefined): Settings {
   return {
     isOn: value?.isOn !== false,
     stopAt: within(value?.stopAt, 1, 100, DEFAULT_SETTINGS.stopAt),
-    maxWaitHours: within(value?.maxWaitHours, 1, 24 * 31, DEFAULT_SETTINGS.maxWaitHours),
+    // "soon" is what a limit does without a rule.
+    rules: Object.fromEntries(Object.entries(value?.rules ?? {}).filter(([, rule]) => rule !== "soon" && RULES.includes(rule))),
   };
 }

@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { DEFAULT_SETTINGS, WARN_BEFORE } from "./types.js";
+import { DEFAULT_SETTINGS, SOON_HOURS, WARN_BEFORE } from "./types.js";
 
 const ROOT = join(import.meta.dir, "..");
 const read = (file: string) => Bun.file(join(ROOT, file)).text();
@@ -17,7 +17,7 @@ test("the README's links and images are there", async () => {
 test("the README tells the default settings", async () => {
   const text = await read("README.md");
   expect(text).toContain(`At ${DEFAULT_SETTINGS.stopAt}% of a limit`);
-  expect(text).toContain(`up to ${DEFAULT_SETTINGS.maxWaitHours} hours`);
+  expect(text).toContain(`within ${SOON_HOURS} hours`);
   expect(text).toContain(`${WARN_BEFORE} points before the stop`);
 });
 

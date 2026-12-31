@@ -2,7 +2,7 @@
 import { RGBA } from "@opentui/core";
 import { testRender, type JSX } from "@opentui/solid";
 import { afterEach, expect, mock, test } from "bun:test";
-import { CHANGED_EVENT, DEFAULT_SETTINGS, type Status } from "./types.js";
+import { CHANGED_EVENT, DEFAULT_SETTINGS, type KnownLimit, type Status } from "./types.js";
 
 let current: unknown;
 mock.module("@opencode/plugin/tui", () => ({ usePlugin: () => current, Plugin: { define: (plugin: unknown) => plugin } }));
@@ -14,7 +14,11 @@ const THEME = {
   background: { base: color("#101010") },
 };
 const NOW = Date.now();
-const calm: Status = { settings: DEFAULT_SETTINGS, stops: [], warnings: [], isBlind: false };
+const LIMITS: KnownLimit[] = [
+  { name: "claude-agent/five", provider: "Claude", label: "5-hour limit", percent: 12, resetsAtMs: 0, rule: "soon" },
+  { name: "claude-agent/fable", provider: "Claude", label: "Weekly \u00b7 Fable", percent: 0, resetsAtMs: 0, rule: "never" },
+];
+const calm: Status = { settings: DEFAULT_SETTINGS, stops: [], warnings: [], limits: LIMITS, isBlind: false };
 const stopped: Status = {
   ...calm,
   stops: [
@@ -34,7 +38,7 @@ afterEach(() => cleanups.splice(0).forEach((clean) => clean()));
 
 /** OpenCode as the plugin sees it, with a server part that answers what the test says. */
 async function start(first: Status | Error = calm) {
-  const world = { status: first, asked: [] as unknown[], choices: [] as Array<number | undefined> };
+  const world = { status: first, asked: [] as unknown[], choices: [] as unknown[], dialogs: [] as Array<{ title: string; current?: unknown; options: Array<{ title: string; description?: string }> }> };
   const toasts: Array<{ title?: string; message: string }> = [];
   const notified: string[] = [];
   const commands: Array<{ slash: { name: string }; run: () => unknown }> = [];
@@ -57,7 +61,7 @@ async function start(first: Status | Error = calm) {
     ui: {
       router: { current: () => ({ type: "session", sessionID: "main" }) },
       toast: { show: (toast: (typeof toasts)[number]) => toasts.push(toast) },
-      dialog: { select: async () => world.choices.shift() },
+      dialog: { select: async (dialog: (typeof world.dialogs)[number]) => (world.dialogs.push(dialog), world.choices.shift()) },
       slot: ({ render }: { render: typeof slot }) => (slot = render),
     },
     keymap: { layer: (layer: () => { commands: typeof commands }) => commands.push(...layer().commands) },
@@ -109,19 +113,32 @@ test("/pitstop stops, and then lets them go on", async () => {
   expect(world.asked.at(-1)).toBe("goOn");
 });
 
-test("/pitstop-settings changes when to stop and how long to wait", async () => {
+test("/pitstop-settings changes when to stop, and then the rule of each limit until Esc", async () => {
   const { run, world } = await start();
-  world.choices = [90, 12];
+  world.choices = [90, "claude-agent/fable", "always", "claude-agent/five", undefined, undefined];
   await run("pitstop-settings");
-  expect(world.asked.slice(-2)).toEqual([["change", { isOn: true, stopAt: 90 }], ["change", { maxWaitHours: 12 }]]);
-  // Off has nothing to wait for, and Esc changes nothing.
-  world.choices = [0, 12];
+  expect(world.asked.filter((asked) => typeof asked !== "string")).toEqual([
+    ["change", { isOn: true, stopAt: 90 }],
+    ["change", { rules: { "claude-agent/fable": "always" } }],
+  ]);
+  expect(world.dialogs[1]!.options).toEqual([
+    { value: "claude-agent/five", title: "Claude's 5-hour limit", description: "stops within 24h" },
+    { value: "claude-agent/fable", title: "Claude's weekly limit for Fable", description: "only warns" },
+  ] as never);
+  expect(world.dialogs[2]).toMatchObject({ title: "When Claude's weekly limit for Fable is almost used up", current: "never" });
+  // Without a choice the list comes back, and only its Esc closes it.
+  expect(world.dialogs).toHaveLength(6);
+});
+
+test("/pitstop-settings asks nothing about limits when it's off, and Esc changes nothing", async () => {
+  const { run, world } = await start();
+  world.choices = [0];
   await run("pitstop-settings");
   expect(world.asked.at(-1)).toEqual(["change", { isOn: false }]);
-  const count = world.asked.length;
+  expect(world.dialogs).toHaveLength(1);
   world.choices = [undefined];
   await run("pitstop-settings");
-  expect(world.asked).toHaveLength(count);
+  expect(world.asked.at(-1)).toBe("status");
 });
 
 test("says when the server part isn't there", async () => {

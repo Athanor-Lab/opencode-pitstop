@@ -25,6 +25,10 @@ export default Plugin.define({
     const { events } = await context.rpc.register(PitStop, {
       status: async () => {
         await pit.ready;
+        // Only what opencode-gauges already knows, so this makes no requests.
+        const providers = (await context.provider.list().catch(() => null))?.data ?? [];
+        const keys = new Set(providers.map(({ id, integrationID }) => integrationID ?? id));
+        await Promise.all([...keys].map((key) => pit.look(key, ask)));
         return status();
       },
       stop: async () => {

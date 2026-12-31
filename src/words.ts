@@ -1,5 +1,5 @@
 /** What the windows say, in the terminal and in the desktop app. No UI here. */
-import { DEFAULT_SETTINGS, type Settings, type Status, type Stop, type Warning } from "./types.js";
+import { DEFAULT_SETTINGS, SOON_HOURS, type KnownLimit, type Rule, type Settings, type Status, type Stop, type Warning } from "./types.js";
 
 export interface Line {
   /** Whether requests are waiting, or the plugin has a problem. */
@@ -43,7 +43,7 @@ export function questionOf(stop: Stop, nowMs: number, hasOptions = false) {
   const stopped = `Your request has been stopped until ${time}.`;
   if (!hasOptions)
     return {
-      text: say(stopped, `${limit.provider}'s ${labelOf(limit.label)} is almost used up. You don't have to do anything: it goes on by itself.`),
+      text: say(stopped, `${nameOfLimit(limit)} is almost used up. You don't have to do anything: it goes on by itself.`),
       options: [{ value: OPTIONS, label: "Show the options", description: "Only if you don't want to wait" }],
     };
   const left = Math.round(100 - limit.percent);
@@ -59,7 +59,7 @@ export function questionOf(stop: Stop, nowMs: number, hasOptions = false) {
 }
 
 function reasonOf({ limit }: Stop): string {
-  return limit ? `${limit.provider}'s ${labelOf(limit.label)} is at ${percentOf(limit.percent)}` : "Stopped by you";
+  return limit ? `${nameOfLimit(limit)} is at ${percentOf(limit.percent)}` : "Stopped by you";
 }
 
 function endOf({ untilMs, sinceMs }: Stop, nowMs: number): string {
@@ -75,12 +75,13 @@ function waitingOf({ sessions }: Stop): string {
 }
 
 /** What to tell once, when a limit is running out. */
-export function warningOf({ provider, label, percent, resetsAtMs, isStopping }: Warning, settings: Settings, nowMs: number): string {
-  const start = `${provider}'s ${labelOf(label)} is at ${percentOf(percent)}.`;
+export function warningOf({ provider, label, percent, resetsAtMs, isStopping, rule }: Warning, settings: Settings, nowMs: number): string {
+  const start = `${nameOfLimit({ provider, label })} is at ${percentOf(percent)}.`;
   if (isStopping && resetsAtMs !== null)
     return `${start} At ${settings.stopAt}% your work stops, and goes on by itself at ${clockOf(resetsAtMs, nowMs)}.`;
+  if (rule === "never") return `${start} You chose only to be warned about it.`;
   if (resetsAtMs === null) return `${start} Nobody knows when it resets, so your work won't stop for it.`;
-  return `${start} It resets in ${spanOf(resetsAtMs - nowMs)}, too late to wait, so your work won't stop for it.`;
+  return `${start} It resets in ${spanOf(resetsAtMs - nowMs)}, too late to wait, so your work won't stop for it. /pitstop-settings can change that.`;
 }
 
 /** "5-hour limit" stays as it is, and "Weekly · all models" becomes "weekly limit". */
@@ -122,10 +123,16 @@ export const STOP_CHOICES = [99, 97, 95, 90, 80, 0].map((value) => ({
   title: `${value === 0 ? "Never, only when I ask" : `At ${value}% of a limit`}${value === DEFAULT_SETTINGS.stopAt ? " (default)" : ""}`,
 }));
 
-export const WAIT_CHOICES = [5, 12, 24, 72, 168].map((value) => ({
-  value,
-  title: `${value < 72 ? `${value} hours` : value === 168 ? "A week" : `${value / 24} days`}${value === DEFAULT_SETTINGS.maxWaitHours ? " (default)" : ""}`,
-}));
+export const RULE_CHOICES: ReadonlyArray<{ value: Rule; title: string; short: string }> = [
+  { value: "soon", title: `Stop if it resets within ${SOON_HOURS} hours (default)`, short: `stops within ${SOON_HOURS}h` },
+  { value: "always", title: "Always stop, and wait", short: "always stops" },
+  { value: "never", title: "Never stop, only warn me", short: "only warns" },
+];
+/** Beside the limit's name in a list, where there is little room. */
+export const ruleText = (rule: Rule): string => RULE_CHOICES.find(({ value }) => value === rule)!.short;
+
+/** "Claude's weekly limit for Fable". */
+export const nameOfLimit = ({ provider, label }: Pick<KnownLimit, "provider" | "label">): string => `${provider}'s ${labelOf(label)}`;
 
 /** The settings that follow from a choice of `STOP_CHOICES`. */
 export const settingsFor = (stopAt: number): Partial<Settings> => (stopAt === 0 ? { isOn: false } : { isOn: true, stopAt });
