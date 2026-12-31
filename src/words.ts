@@ -7,13 +7,39 @@ export interface Line {
   text: string;
 }
 
-/** The line above the message box, or null when there is nothing to say. */
-export function lineOf(status: Status, nowMs: number, sessionID?: string): Line | null {
-  // The one that holds the session on screen comes first.
-  const stop = status.stops.find(({ sessions }) => sessionID && sessions.includes(sessionID)) ?? status.stops[0];
+/**
+ * The line above the message box, or null when there is nothing to say. `shown` are the sessions
+ * on screen: one of them that waits has a question instead.
+ */
+export function lineOf(status: Status, nowMs: number, shown: readonly string[] = []): Line | null {
+  if (status.stops.some(({ asked }) => asked.some((id) => shown.includes(id)))) return null;
+  // The one that holds a session on screen comes first.
+  const stop = status.stops.find(({ sessions }) => sessions.some((id) => shown.includes(id))) ?? status.stops[0];
   if (stop) return { isStop: true, text: [reasonOf(stop), endOf(stop, nowMs), waitingOf(stop)].filter(Boolean).join(" \u00b7 ") };
   if (status.isBlind) return { isStop: false, text: "opencode-pitstop needs opencode-gauges to know your limits" };
   return null;
+}
+
+export const GO_ON = "go-on";
+export const CANCEL = "cancel";
+
+/** What a session says while its request waits. It stays still, so it doesn't count down. */
+export function questionOf(stop: Stop, nowMs: number) {
+  const { limit, untilMs } = stop;
+  return {
+    title: "Pit stop",
+    // Not in the title, because the desktop app doesn't show it.
+    text: [
+      `Your request has been stopped${untilMs === null ? "" : ` until ${clockOf(untilMs, nowMs)}`}.`,
+      limit
+        ? `${reasonOf(stop)}. Nothing is running. It goes on by itself when the limit resets, so you can leave this open.`
+        : "You stopped the agents. Nothing is running. It waits here until you let it go on.",
+    ].join("\n"),
+    options: [
+      { value: GO_ON, label: "Go on now", description: limit ? "Use what is left of the limit" : "Every stopped agent goes on" },
+      { value: CANCEL, label: "Cancel the request", description: "The same as Esc" },
+    ],
+  };
 }
 
 function reasonOf({ limit }: Stop): string {

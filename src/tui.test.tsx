@@ -24,6 +24,7 @@ const stopped: Status = {
       sinceMs: NOW,
       untilMs: NOW + 7_800_000,
       sessions: ["child"],
+      asked: [],
     },
   ],
 };
@@ -85,12 +86,18 @@ test("a stop shows its line and tells it, and a click lets them go", async () =>
   const { text, emit, toasts, notified, screen, world } = await start();
   emit(stopped);
   expect(await text()).toMatch(/^PIT STOP  ?Claude's 5-hour limit is at 98% \u00b7 goes on at .+, in 2h 10m \u00b7 1 agent waits +go on now$/);
-  expect(toasts.map(({ title }) => title)).toEqual(["Pit stop"]);
+  expect(toasts).toEqual([]);
   await screen.mockMouse.click(50, 0);
   expect(world.asked.at(-1)).toBe("goOn");
   emit(calm);
   expect(await text()).toBe("");
-  expect(notified).toEqual(["Pit stop", "Pit stop over"]);
+  expect(notified).toEqual(["Pit stop over"]);
+});
+
+test("the line leaves the word to the question in the chat", async () => {
+  const { text, emit } = await start();
+  emit({ ...stopped, stops: [{ ...stopped.stops[0]!, asked: ["child"] }] });
+  expect(await text()).toBe("");
 });
 
 test("/pitstop stops, and then lets them go on", async () => {

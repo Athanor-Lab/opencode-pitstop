@@ -5,8 +5,10 @@ var CHANGED_EVENT = `rpc.${RPC_ID}.changed`;
 var DEFAULT_SETTINGS = { isOn: true, stopAt: 97, maxWaitHours: 24 };
 
 // src/words.ts
-function lineOf(status, nowMs, sessionID) {
-  const stop = status.stops.find(({ sessions }) => sessionID && sessions.includes(sessionID)) ?? status.stops[0];
+function lineOf(status, nowMs, shown = []) {
+  if (status.stops.some(({ asked }) => asked.some((id) => shown.includes(id))))
+    return null;
+  const stop = status.stops.find(({ sessions }) => sessions.some((id) => shown.includes(id))) ?? status.stops[0];
   if (stop)
     return { isStop: true, text: [reasonOf(stop), endOf(stop, nowMs), waitingOf(stop)].filter(Boolean).join(" · ") };
   if (status.isBlind)
@@ -72,28 +74,20 @@ var choiceOf = ({ isOn, stopAt }) => isOn ? stopAt : 0;
 // src/news.ts
 function createTeller() {
   const told = new Map;
-  let held = new Set;
-  let isFirst = true;
-  function read(status, nowMs, isOnScreen) {
+  let wasWaiting = false;
+  function read(status, nowMs, shown) {
     const news = [];
     for (const warning of status.warnings) {
       const name = `${warning.key} ${warning.label}`;
       if (told.has(name) && told.get(name) === warning.resetsAtMs)
         continue;
       told.set(name, warning.resetsAtMs);
-      news.push({ title: "Pit stop ahead", message: warningOf(warning, status.settings, nowMs), isImportant: false, isForAway: false });
+      news.push({ title: "Pit stop ahead", message: warningOf(warning, status.settings, nowMs), isForAway: false });
     }
-    const stops = status.stops.filter(({ sessions }) => isOnScreen(sessions));
-    for (const stop of stops) {
-      if (held.has(stop.key) || isFirst || !stop.limit)
-        continue;
-      news.push({ title: "Pit stop", message: lineOf({ ...status, stops: [stop] }, nowMs).text, isImportant: true, isForAway: true });
-    }
-    const isOver = [...held].some((key) => !status.stops.some((stop) => stop.key === key));
-    if (isOver && status.stops.length === 0)
-      news.push({ title: "Pit stop over", message: "The agents go on", isImportant: false, isForAway: true });
-    held = new Set([...stops.map(({ key }) => key), ...[...held].filter((key) => status.stops.some((stop) => stop.key === key))]);
-    isFirst = false;
+    if (wasWaiting && status.stops.length === 0)
+      news.push({ title: "Pit stop over", message: "The agents go on", isForAway: true });
+    const isWaiting = status.stops.some(({ sessions }) => sessions.some((id) => !shown || shown.includes(id)));
+    wasWaiting = isWaiting || wasWaiting && status.stops.length > 0;
     return news;
   }
   return { read };
@@ -115,7 +109,7 @@ module.exports = plugin.defineWindow((ctx) => {
   function show(next) {
     status = next;
     const now = Date.now();
-    for (const { title, message, isForAway } of teller.read(next, now, () => true)) {
+    for (const { title, message, isForAway } of teller.read(next, now)) {
       toast.Show({ title, description: message });
       if (isForAway)
         notifications.Notify({ id: `${title} ${message}`, title, body: message, ...shown ? { sessionId: shown } : {} });
@@ -143,7 +137,7 @@ module.exports = plugin.defineWindow((ctx) => {
     at: "composer.before",
     render: (view, { sessionId }) => {
       shown = sessionId;
-      const line = status && lineOf(status, Date.now(), sessionId);
+      const line = status && lineOf(status, Date.now(), sessionId ? [sessionId] : []);
       return view.Memo("line", `${sessionId}:${changed.Version()}`, () => line ? lineAbove(line.text, line.isStop) : ui.col({}));
     }
   });

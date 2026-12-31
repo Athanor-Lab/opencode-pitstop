@@ -7,11 +7,11 @@ import { lineOf } from "./words.js";
 const BADGE = " PIT STOP ";
 const GO_ON = "go on now";
 
-/** The line above the message box while requests wait. A click lets them go. */
-export function Bar(props: { status: Status; now: number; sessionID: string; onGoOn: () => void }) {
+/** The line above the message box while requests wait, where no question says it. A click lets them go. */
+export function Bar(props: { status: Status; now: number; shown: readonly string[]; onGoOn: () => void }) {
   const context = usePlugin();
   const [isHovered, setHovered] = createSignal(false);
-  const line = () => lineOf(props.status, props.now, props.sessionID);
+  const line = () => lineOf(props.status, props.now, props.shown);
   const colors = () => context.theme.text;
   return (
     <Show when={line()}>

@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { BY_HAND, DEFAULT_SETTINGS, type Status, type Stop } from "./types.js";
-import { choiceOf, clockOf, lineOf, settingsFor, spanOf, STOP_CHOICES, WAIT_CHOICES, warningOf } from "./words.js";
+import { choiceOf, clockOf, lineOf, questionOf, settingsFor, spanOf, STOP_CHOICES, WAIT_CHOICES, warningOf } from "./words.js";
 
 const NOW = new Date(2026, 11, 31, 12, 0).getTime();
 const HOUR = 3_600_000;
@@ -10,10 +10,11 @@ const stop = (changes: Partial<Stop> = {}): Stop => ({
   sinceMs: NOW,
   untilMs: NOW + 2 * HOUR + 600_000,
   sessions: ["main", "child"],
+  asked: [],
   ...changes,
 });
 const status = (stops: Stop[], isBlind = false): Status => ({ settings: DEFAULT_SETTINGS, stops, warnings: [], isBlind });
-const text = (stops: Stop[], sessionID?: string, now = NOW) => lineOf(status(stops), now, sessionID)?.text;
+const text = (stops: Stop[], sessionID?: string, now = NOW) => lineOf(status(stops), now, sessionID ? [sessionID] : [])?.text;
 
 test("the line tells why, until when and who waits", () => {
   expect(text([stop()])).toBe("Claude's 5-hour limit is at 98% \u00b7 goes on at 14:10, in 2h 10m \u00b7 2 agents wait");
@@ -31,6 +32,22 @@ test("the session on screen comes first", () => {
   const other = stop({ limit: { provider: "ChatGPT", label: "Weekly", percent: 99 }, sessions: ["other"] });
   expect(text([stop(), other], "other")).toStartWith("ChatGPT's weekly limit is at 99%");
   expect(text([stop(), other], "elsewhere")).toStartWith("Claude's 5-hour limit");
+});
+
+test("there is no line where a question already tells it", () => {
+  const asked = stop({ asked: ["child"] });
+  expect(lineOf(status([asked]), NOW, ["main", "child"])).toBeNull();
+  expect(lineOf(status([asked]), NOW, ["other"])?.isStop).toBe(true);
+});
+
+test("the question says that nothing runs, until when, and what can be done", () => {
+  expect(questionOf(stop(), NOW)).toMatchObject({
+    text: "Your request has been stopped until 14:10.\nClaude's 5-hour limit is at 98%. Nothing is running. It goes on by itself when the limit resets, so you can leave this open.",
+    options: [{ label: "Go on now" }, { label: "Cancel the request" }],
+  });
+  expect(questionOf(stop({ limit: null, untilMs: null }), NOW)).toMatchObject({
+    text: "Your request has been stopped.\nYou stopped the agents. Nothing is running. It waits here until you let it go on.",
+  });
 });
 
 test("says what is missing, but a stop is more important", () => {
