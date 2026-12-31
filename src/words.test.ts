@@ -1,0 +1,59 @@
+import { expect, test } from "bun:test";
+import { BY_HAND, DEFAULT_SETTINGS, type Status, type Stop } from "./types.js";
+import { choiceOf, clockOf, lineOf, settingsFor, spanOf, STOP_CHOICES, WAIT_CHOICES, warningOf } from "./words.js";
+
+const NOW = new Date(2026, 11, 31, 12, 0).getTime();
+const HOUR = 3_600_000;
+const stop = (changes: Partial<Stop> = {}): Stop => ({
+  key: "claude-agent/five",
+  limit: { provider: "Claude", label: "5-hour limit", percent: 97.6 },
+  sinceMs: NOW,
+  untilMs: NOW + 2 * HOUR + 600_000,
+  sessions: ["main", "child"],
+  ...changes,
+});
+const status = (stops: Stop[], isBlind = false): Status => ({ settings: DEFAULT_SETTINGS, stops, warnings: [], isBlind });
+const text = (stops: Stop[], sessionID?: string, now = NOW) => lineOf(status(stops), now, sessionID)?.text;
+
+test("the line tells why, until when and who waits", () => {
+  expect(text([stop()])).toBe("Claude's 5-hour limit is at 98% \u00b7 goes on at 14:10, in 2h 10m \u00b7 2 agents wait");
+  expect(text([stop({ sessions: ["main"] })])).toEndWith("1 agent waits");
+  expect(text([stop()], "main", NOW + 3 * HOUR)).toContain("goes on in a moment");
+  expect(text([])).toBeUndefined();
+});
+
+test("a stop by hand says so, also before anyone waits", () => {
+  const byHand = stop({ key: BY_HAND, limit: null, untilMs: null, sessions: [] });
+  expect(text([byHand])).toBe("Stopped by you \u00b7 since 12:00 \u00b7 each agent stops after its current step");
+});
+
+test("the session on screen comes first", () => {
+  const other = stop({ limit: { provider: "ChatGPT", label: "Weekly", percent: 99 }, sessions: ["other"] });
+  expect(text([stop(), other], "other")).toStartWith("ChatGPT's weekly limit is at 99%");
+  expect(text([stop(), other], "elsewhere")).toStartWith("Claude's 5-hour limit");
+});
+
+test("says what is missing, but a stop is more important", () => {
+  expect(lineOf(status([], true), NOW)).toEqual({ isStop: false, text: "opencode-pitstop needs opencode-gauges to know your limits" });
+  expect(lineOf(status([stop()], true), NOW)?.isStop).toBe(true);
+});
+
+test("a warning tells what is going to happen", () => {
+  const warning = { key: "claude-agent", provider: "Claude", label: "Weekly \u00b7 all models", percent: 91 };
+  const tell = (resetsAtMs: number | null, isStopping: boolean) => warningOf({ ...warning, resetsAtMs, isStopping }, DEFAULT_SETTINGS, NOW);
+  expect(tell(NOW + 2 * HOUR, true)).toBe("Claude's weekly limit is at 91%. At 97% the agents stop, and go on at 14:00.");
+  expect(tell(NOW + 112 * HOUR, false)).toBe("Claude's weekly limit is at 91%. It resets in 4d 16h, too late to wait, so the agents won't stop.");
+  expect(tell(null, false)).toBe("Claude's weekly limit is at 91%. Nobody knows when it resets, so the agents won't stop.");
+  expect(warningOf({ ...warning, label: "Weekly \u00b7 Fable", resetsAtMs: null, isStopping: false }, DEFAULT_SETTINGS, NOW)).toStartWith("Claude's weekly limit for Fable");
+});
+
+test("times", () => {
+  expect(clockOf(NOW + 24 * HOUR, NOW)).toBe("Fri 12:00");
+  expect([spanOf(1), spanOf(HOUR), spanOf(26 * HOUR), spanOf(48 * HOUR)]).toEqual(["1m", "1h", "1d 2h", "2d"]);
+});
+
+test("the choices hold the default settings, and can be read back", () => {
+  expect(STOP_CHOICES.filter(({ title }) => title.endsWith("(default)"))).toEqual([{ value: 97, title: "At 97% of a limit (default)" }]);
+  expect(WAIT_CHOICES.map(({ title }) => title)).toEqual(["5 hours", "12 hours", "24 hours (default)", "3 days", "A week"]);
+  for (const { value } of STOP_CHOICES) expect(choiceOf({ ...DEFAULT_SETTINGS, ...settingsFor(value) })).toBe(value);
+});

@@ -1,0 +1,11 @@
+name: Idea
+description: Something the plugin could do
+labels: [enhancement]
+body:
+  - type: textarea
+    id: idea
+    attributes:
+      label: The idea
+      description: What you would like, and what for. New providers belong to opencode-gauges, which reads the limits.
+    validations:
+      required: true

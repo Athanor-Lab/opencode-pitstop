@@ -1,0 +1,77 @@
+import { Plugin } from "@opencode/plugin";
+import { readLimits } from "./limits.js";
+import { createPit, type Ask } from "./pit.js";
+import { Gauges, PitStop } from "./rpc.js";
+import { RPC_ID, type Settings } from "./types.js";
+
+const TICK_MS = 5_000;
+/** After these a session has no request any more. */
+const ENDINGS = new Set(["session.execution.interrupted", "session.execution.failed", "session.deleted"]);
+
+const pit = createPit();
+
+/** Runs in the server, where every request of every session passes, also without a window. */
+export default Plugin.define({
+  id: RPC_ID,
+  async setup(context) {
+    const close = pit.open();
+    const listening = new AbortController();
+    const gauges = context.rpc(Gauges);
+    const ask: Ask = async (id, maxAgeMs) => readLimits(await gauges.limits({ id, maxAgeMs }));
+    const status = () => ({ ...pit.status() });
+
+    const { events } = await context.rpc.register(PitStop, {
+      status: async () => {
+        await pit.ready;
+        return status();
+      },
+      stop: async () => {
+        await pit.stop();
+        return status();
+      },
+      goOn: async () => {
+        await pit.goOn();
+        return status();
+      },
+      change: async (input) => {
+        await pit.change(input as Partial<Settings>);
+        return status();
+      },
+    });
+    const stopTelling = pit.listen((changed) => void events.emit("changed", { ...changed }).catch(() => {}));
+
+    interface Held {
+      readonly sessionID: string;
+      readonly model: { readonly providerID: string; readonly id: string };
+    }
+    async function hold({ sessionID, model }: Held): Promise<void> {
+      const { providerID, id } = model;
+      const [providers, models] = await Promise.all([
+        context.provider.list().catch(() => null),
+        context.model.list().catch(() => null),
+      ]);
+      const provider = providers?.data.find((item) => item.id === providerID);
+      const name = models?.data.find((item) => item.providerID === providerID && item.id === id)?.name ?? "";
+      const key = provider?.integrationID ?? providerID;
+      await pit.gate({ sessionID, key, model: `${name} ${id}`, ask });
+    }
+    // A compaction asks the model too.
+    await context.session.hook("context", hold);
+    await context.session.hook("compaction", hold);
+
+    void (async () => {
+      for await (const { type, data } of context.event.subscribe({ signal: listening.signal })) {
+        const { sessionID } = (data ?? {}) as { sessionID?: string };
+        if (ENDINGS.has(type) && sessionID) pit.forget(sessionID);
+      }
+    })().catch(() => {});
+    const timer = setInterval(() => void pit.tick(), TICK_MS);
+
+    return () => {
+      clearInterval(timer);
+      stopTelling();
+      listening.abort();
+      close();
+    };
+  },
+});

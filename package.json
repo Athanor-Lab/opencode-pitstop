@@ -1,0 +1,65 @@
+{
+  "name": "opencode-pitstop",
+  "version": "0.1.0",
+  "description": "Stops OpenCode's agents just before your AI plan's limit runs out, and lets them go on when it resets",
+  "keywords": [
+    "opencode",
+    "opencode-plugin",
+    "limits",
+    "quota",
+    "rate-limit",
+    "pause",
+    "resume",
+    "subagents",
+    "claude",
+    "chatgpt",
+    "copilot",
+    "tui",
+    "desktop"
+  ],
+  "license": "MIT",
+  "author": "Alcahest (https://github.com/xAlcahest)",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Athanor-Lab/opencode-pitstop.git"
+  },
+  "homepage": "https://github.com/Athanor-Lab/opencode-pitstop#readme",
+  "bugs": "https://github.com/Athanor-Lab/opencode-pitstop/issues",
+  "type": "module",
+  "packageManager": "bun@1.4.5",
+  "exports": {
+    ".": "./index.ts",
+    "./tui": "./tui.ts",
+    "./gui-experimental": "./gui/plugin.toml"
+  },
+  "files": [
+    "index.ts",
+    "tui.ts",
+    "src",
+    "gui",
+    "!src/**/*.test.ts",
+    "!src/**/*.test.tsx",
+    "!src/test-*"
+  ],
+  "scripts": {
+    "test": "bun --conditions=browser test",
+    "build:gui": "bun run scripts/build-gui.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "peerDependencies": {
+    "@opencode/plugin": ">=2.5.1",
+    "@opentui/core": ">=0.8.0",
+    "@opentui/solid": ">=0.8.0",
+    "solid-js": ">=1.9.0"
+  },
+  "devDependencies": {
+    "@opencode/client": "2.5.1",
+    "@opencode/plugin": "2.5.1",
+    "@opencode/theme": "2.5.1",
+    "@opentui/core": "^0.8.0",
+    "@opentui/solid": "^0.8.0",
+    "@types/bun": "^1.5.0",
+    "solid-js": "^1.9.0",
+    "typescript": "^7.1.2"
+  }
+}
