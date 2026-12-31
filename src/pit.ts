@@ -71,6 +71,7 @@ export interface Shared {
   failures: number;
   told: string;
   loading: Promise<void> | null;
+  saving: Promise<void>;
   /** The sessions that have a question on screen, by the question's ID. */
   questions: Map<string, string>;
 }
@@ -84,11 +85,12 @@ export const createShared = (): Shared => ({
   failures: 0,
   told: "",
   loading: null,
+  saving: Promise.resolve(),
   questions: new Map(),
 });
 
 /** OpenCode loads the plugin again for each folder, so the only common place is the process. Count up when `Shared` changes. */
-const SHARED_KEY = Symbol.for("opencode-pitstop/2");
+const SHARED_KEY = Symbol.for("opencode-pitstop/3");
 const processWide = globalThis as { [SHARED_KEY]?: Shared };
 
 interface Options {
@@ -360,10 +362,17 @@ export function createPit({
   async function save(changed: Saved): Promise<void> {
     shared.saved = changed;
     if (!file) return;
-    const partial = `${file}.${process.pid}.partial`;
-    await mkdir(dirname(file), { recursive: true });
-    await writeFile(partial, JSON.stringify(changed));
-    await rename(partial, file);
+    // One after the other, and each writes the latest: two at once would share the partial file.
+    const saving = shared.saving.catch(() => {}).then(() => write(file));
+    shared.saving = saving;
+    await saving;
+  }
+
+  async function write(path: string): Promise<void> {
+    const partial = `${path}.${process.pid}.partial`;
+    await mkdir(dirname(path), { recursive: true });
+    await writeFile(partial, JSON.stringify(shared.saved));
+    await rename(partial, path);
   }
 
   return { open, gate, stop, goOn, change, forget, tick, status, listen, addQuestion, takeQuestion, ready: loading };

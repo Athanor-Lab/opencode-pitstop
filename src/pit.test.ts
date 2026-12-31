@@ -284,12 +284,28 @@ test("the settings, a stop by hand and what was let past survive a restart", asy
     await first.pit.stop();
 
     const second = open([at(FIVE_HOURS, 98)], file);
+    // A slow disk takes its time.
+    await second.pit.ready;
     const request = second.send("main");
     await second.settle();
     expect(second.pit.status()).toMatchObject({ settings: { stopAt: 95 }, stops: [{ key: BY_HAND, sinceMs: START }] });
     await second.pit.goOn();
     await second.settle();
     expect(request.hasLeft).toBe(true);
+  } finally {
+    await rm(folder, { recursive: true });
+  }
+});
+
+test("two choices at the same moment are both saved", async () => {
+  const folder = await mkdtemp(join(tmpdir(), "pitstop-"));
+  try {
+    const file = join(folder, "state.json");
+    const { pit } = open([], file);
+    await Promise.all([pit.change({ stopAt: 95 }), pit.stop(), pit.change({ maxWaitHours: 5 })]);
+    const { pit: next } = open([], file);
+    await next.ready;
+    expect(next.status()).toMatchObject({ settings: { stopAt: 95, maxWaitHours: 5 }, stops: [{ key: BY_HAND }] });
   } finally {
     await rm(folder, { recursive: true });
   }
