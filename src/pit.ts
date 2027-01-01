@@ -33,6 +33,13 @@ const ALMOST_FULL = 95;
 /** What a provider says about a reset and what opencode-gauges knows can differ by this much. */
 const SAME_RESET_MS = 10 * 60_000;
 const FIVE_HOURS_MS = 5 * 3_600_000;
+/** A wait that OpenCode would do too. It isn't about a limit of the plan, so no setting is about it. */
+const BRIEF_MS = 15 * 60_000;
+const BRIEF = "brief";
+/** How often to look whether a limit is back before its reset. */
+const LOOK_MS = 5 * 60_000;
+/** It is, when it's this many points lower: the same number can differ a little from one place to another. */
+const BACK = 10;
 /** In place of the ID of a limit that only the provider knows. */
 const REFUSED = "refused";
 /** How long a request that has to end is held, if OpenCode doesn't end it. */
@@ -69,6 +76,7 @@ interface Entry {
   /** By session. */
   waiting: Map<string, Leave>;
   isChecking: boolean;
+  lookedMs: number;
 }
 
 interface Saved {
@@ -113,7 +121,7 @@ export const createShared = (): Shared => ({
 });
 
 /** OpenCode loads the plugin again for each folder, so the only common place is the process. Count up when `Shared` changes. */
-const SHARED_KEY = Symbol.for("opencode-pitstop/6");
+const SHARED_KEY = Symbol.for("opencode-pitstop/7");
 const processWide = globalThis as { [SHARED_KEY]?: Shared };
 
 interface Options {
@@ -174,7 +182,8 @@ export function createPit({
 
     // A limit that only the provider knows does as the 5-hour or the weekly one, whichever is as long.
     const isNamed = limit.id !== REFUSED;
-    const kind = isNamed ? kindOf(limit.label) : MAIN_LIMITS[limit.resetsAtMs! - now() <= FIVE_HOURS_MS ? 0 : 1]!.kind;
+    const leftMs = limit.resetsAtMs! - now();
+    const kind = isNamed ? kindOf(limit.label) : leftMs <= BRIEF_MS ? BRIEF : MAIN_LIMITS[leftMs <= FIVE_HOURS_MS ? 0 : 1]!.kind;
     const action = actionOf(kind, { percent: 100, resetsAtMs: limit.resetsAtMs });
     if (action !== "wait") return action;
     const name = `${key}/${limit.id}`;
@@ -186,8 +195,9 @@ export function createPit({
       source: { key, limitID: limit.id, kind, ask, names: [name] },
       waiting: new Map(),
       isChecking: false,
+      lookedMs: now(),
     };
-    entry.stop.limit!.percent = 100;
+    Object.assign(entry.stop, { untilMs: limit.resetsAtMs, limit: { ...entry.stop.limit!, percent: 100 } });
     stops.set(name, entry);
     if (!(await waitAt(entry, request))) return null;
     // A new try doesn't pass from `gate`, so a stop asked for in the meantime is up to this one.
@@ -257,6 +267,7 @@ export function createPit({
         source: { key, limitID: last.id, kind, ask, names: over.map((limit) => limit.name) },
         waiting: new Map(),
         isChecking: false,
+        lookedMs: now(),
       };
       stops.set(name, entry);
     }
@@ -325,7 +336,12 @@ export function createPit({
     if (!source || !stop.limit || stop.untilMs === null || entry.isChecking) return;
     // Nobody waits here any more, and the next request makes its own stop.
     if (entry.waiting.size === 0) return release(name);
-    if (now() < stop.untilMs + GRACE_MS) return;
+    const isKnown = source.limitID !== REFUSED;
+    if (now() < stop.untilMs + (isKnown ? GRACE_MS : 0)) {
+      if (isKnown && now() - entry.lookedMs >= LOOK_MS) await lookEarly(name, entry);
+      return;
+    }
+    if (!isKnown) return release(name);
     entry.isChecking = true;
     const known = await askSafely(source.ask, source.key, 0);
     entry.isChecking = false;
@@ -336,6 +352,18 @@ export function createPit({
       stop.untilMs = limit.resetsAtMs;
       stop.limit.percent = limit.percent;
     } else release(name);
+  }
+
+  /** A limit can be back before its time: a provider can reset it on request, or give more of it. */
+  async function lookEarly(name: string, entry: Entry): Promise<void> {
+    const { stop, source } = entry;
+    entry.lookedMs = now();
+    entry.isChecking = true;
+    const known = await askSafely(source!.ask, source!.key, NEAR_AGE_MS);
+    entry.isChecking = false;
+    const limit = known?.limits.find(({ id }) => id === source!.limitID);
+    if (stops.get(name) !== entry || !limit || limit.percent > stop.limit!.percent - BACK) return;
+    if (actionOf(source!.kind, limit) !== "wait") release(name);
   }
 
   function release(name: string): void {
@@ -358,6 +386,7 @@ export function createPit({
       stop: { key: BY_HAND, limit: null, sinceMs, untilMs: null },
       waiting: new Map(),
       isChecking: false,
+      lookedMs: 0,
     });
   }
 

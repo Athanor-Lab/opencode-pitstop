@@ -195,6 +195,49 @@ test("waits also where nobody tells the limits, and the other sessions with it",
   expect([refusal.next, other.hasLeft]).toEqual(["retry", true]);
 });
 
+test("they go on before the reset when the limit is back earlier", async () => {
+  const { pit, send, refuse, settle, world } = open([at(FIVE_HOURS, 98)]);
+  const main = send("main");
+  await settle();
+  const refusal = refuse("other", null);
+  await settle();
+  const later = async (minutes: number, percent: number) => {
+    world.now += minutes * 60_000;
+    world.limits = [at(FIVE_HOURS, percent)];
+    await pit.tick();
+    await settle();
+    return main.hasLeft;
+  };
+  world.asked.length = 0;
+  expect(await later(4, 3)).toBe(false);
+  // Not at every tick.
+  expect(world.asked).toEqual([]);
+  // A number that is only a little lower isn't a reset.
+  expect(await later(1, 92)).toBe(false);
+  expect(await later(5, 3)).toBe(true);
+  // The last two are of the request that leaves.
+  expect(world.asked).toEqual([60_000, 60_000, null, 300_000]);
+  expect(refusal.next).toBeNull();
+  expect(pit.status().stops).toEqual([]);
+});
+
+test("a wait of some minutes is held whatever the settings, and a word is enough to try at once", async () => {
+  const { pit, refuse, settle, world } = open(null);
+  await pit.change({ limits: { "5-hour": { action: "end" }, weekly: { action: "end" } } });
+  const refusal = refuse("child", START + 10 * 60_000, "openrouter");
+  await settle();
+  expect(refusal.next).toBeUndefined();
+  await pit.goOn();
+  await settle();
+  expect(refusal.next).toBe("retry");
+  const again = refuse("child", START + 10 * 60_000, "openrouter");
+  await settle();
+  world.now = START + 10 * 60_000;
+  await pit.tick();
+  await settle();
+  expect(again.next).toBe("retry");
+});
+
 test("a refusal does what was chosen for its limit", async () => {
   const { pit, refuse, settle } = open([at(FIVE_HOURS, 100)]);
   const five = async (own: object, resetsAtMs: number | null = START + 2 * HOUR) => {

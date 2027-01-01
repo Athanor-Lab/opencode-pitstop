@@ -102,10 +102,12 @@ var canBeFar = ({ kind }) => !/^\d-hour/.test(kind);
 var usedOf = ({ used }) => used.length ? `${used.map(({ provider, percent }) => `${provider} ${percentOf(percent)}`).join(", ")} used` : "None of your plans has it now";
 
 // src/news.ts
+var BRIEF_MS = 15 * 60000;
 function createTeller() {
   const told = new Map;
   let wasWaiting = false;
   let toldStop = "";
+  let wasLong = false;
   let toldEndingMs = null;
   function read(status, nowMs, shown) {
     const news = [];
@@ -124,13 +126,14 @@ function createTeller() {
     toldEndingMs = endedMs;
     const stop = shown ? stopOn(status, shown) : stops.find(({ sessions }) => sessions.length > 0);
     const message = stop && stopNewsOf(stop, nowMs);
+    const isLong = stop !== undefined && (stop.untilMs === null || stop.untilMs - stop.sinceMs > BRIEF_MS);
     const name = stop ? `${stop.key} ${stop.untilMs}` : "";
     if (message && name !== toldStop)
-      news.push({ title: "Pit stop", message, isForAway: true });
+      news.push({ title: "Pit stop", message, isForAway: isLong });
     if (stop)
-      toldStop = name;
+      [toldStop, wasLong] = [name, isLong];
     if (wasWaiting && stops.length === 0)
-      news.push({ title: "Pit stop over", message: "The agents go on", isForAway: true });
+      news.push({ title: "Pit stop over", message: "The agents go on", isForAway: wasLong });
     wasWaiting = stop !== undefined;
     return news;
   }
