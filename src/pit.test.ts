@@ -242,6 +242,23 @@ test("going on lets a refused request try again, and an interrupted one is left 
   expect(again.next).toBeUndefined();
 });
 
+test("a refused request obeys a stop by hand too", async () => {
+  const { pit, refuse, settle, world } = open([at(FIVE_HOURS, 100)]);
+  const refusal = refuse("main", null);
+  await settle();
+  await pit.stop();
+  world.now = START + 2 * HOUR + 31_000;
+  world.limits = [{ ...FIVE_HOURS, percent: 0, resetsAtMs: START + 7 * HOUR }];
+  await pit.tick();
+  await settle();
+  // The limit is back, but the user hasn't let it go.
+  expect(refusal.next).toBeUndefined();
+  expect(pit.status().stops).toMatchObject([{ key: BY_HAND, sessions: ["main"] }]);
+  await pit.goOn();
+  await settle();
+  expect(refusal.next).toBe("retry");
+});
+
 test("who waits ends too, when the user chooses it in the meantime", async () => {
   const { pit, send, settle } = open([at(FIVE_HOURS, 98)]);
   const request = send("main");

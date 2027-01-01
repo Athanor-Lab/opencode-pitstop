@@ -24,8 +24,17 @@ export default Plugin.define({
     const ask = createAsk(
       (id, maxAgeMs) => gauges.limits({ id, maxAgeMs }),
       async () => {
-        const { createLimitsReader } = (await import(READER)) as { createLimitsReader: (plugin: unknown) => Answer };
-        return createLimitsReader(context);
+        const { createLimitsReader } = (await import(READER)) as { createLimitsReader: (plugin: object) => Answer };
+        const { connection } = context.integration;
+        // Only what it needs to ask a provider, and not the sessions.
+        return createLimitsReader({
+          integration: {
+            connection: {
+              active: (id: string) => connection.active(id),
+              resolve: (active: Parameters<typeof connection.resolve>[0]) => connection.resolve(active),
+            },
+          },
+        });
       },
     );
     const status = () => ({ ...pit.status() });
