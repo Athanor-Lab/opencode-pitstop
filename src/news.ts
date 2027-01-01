@@ -8,6 +8,9 @@ export interface News {
   isForAway: boolean;
 }
 
+/** Who is away doesn't need to know about a shorter stop. */
+const BRIEF_MS = 15 * 60_000;
+
 /** Tells what changed since the last status, once: a limit that runs out, a stop and its end, a request that ended. */
 export function createTeller() {
   /** Warnings already told, with the reset they were about. */
@@ -15,6 +18,7 @@ export function createTeller() {
   let wasWaiting = false;
   /** The reset that the last told stop waits for. */
   let toldStop = "";
+  let wasLong = false;
   /** Null until the first status: what ended before the window opened is old news. */
   let toldEndingMs: number | null = null;
 
@@ -36,10 +40,11 @@ export function createTeller() {
 
     const stop = shown ? stopOn(status, shown) : stops.find(({ sessions }) => sessions.length > 0);
     const message = stop && stopNewsOf(stop, nowMs);
+    const isLong = stop !== undefined && (stop.untilMs === null || stop.untilMs - stop.sinceMs > BRIEF_MS);
     const name = stop ? `${stop.key} ${stop.untilMs}` : "";
-    if (message && name !== toldStop) news.push({ title: "Pit stop", message, isForAway: true });
-    if (stop) toldStop = name;
-    if (wasWaiting && stops.length === 0) news.push({ title: "Pit stop over", message: "The agents go on", isForAway: true });
+    if (message && name !== toldStop) news.push({ title: "Pit stop", message, isForAway: isLong });
+    if (stop) [toldStop, wasLong] = [name, isLong];
+    if (wasWaiting && stops.length === 0) news.push({ title: "Pit stop over", message: "The agents go on", isForAway: wasLong });
     // An interrupted request leaves its stop empty, and doesn't go on.
     wasWaiting = stop !== undefined;
     return news;

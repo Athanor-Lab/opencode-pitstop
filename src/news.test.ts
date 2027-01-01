@@ -39,6 +39,13 @@ test("tells a stop once, and its end, only where its agents are on screen", () =
   expect(read(status(), NOW, ["main"])).toEqual([]);
 });
 
+test("a stop of some minutes isn't worth a system notification", () => {
+  const { read } = createTeller();
+  const brief = status({ stops: [{ ...STOP, untilMs: NOW + 5 * 60_000 }] });
+  expect([...read(brief, NOW), ...read(status(), NOW)].map(({ title, isForAway }) => [title, isForAway])).toEqual([["Pit stop", false], ["Pit stop over", false]]);
+  expect([...read(status({ stops: [STOP] }), NOW), ...read(status(), NOW)].map(({ isForAway }) => isForAway)).toEqual([true, true]);
+});
+
 test("a request that the user interrupted doesn't go on", () => {
   const { read } = createTeller();
   read(status({ stops: [STOP] }), NOW, ["main"]);
