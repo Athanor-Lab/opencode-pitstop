@@ -28,6 +28,13 @@ const ASK_TIMEOUT_MS = 5_000;
 const GRACE_MS = 30_000;
 /** Failed questions in a row before saying that opencode-gauges is missing. */
 const PATIENCE = 3;
+/** A limit that refuses requests is at least this full, when its reset is the one that the provider says. */
+const ALMOST_FULL = 95;
+/** What a provider says about a reset and what opencode-gauges knows can differ by this much. */
+const SAME_RESET_MS = 10 * 60_000;
+const FIVE_HOURS_MS = 5 * 3_600_000;
+/** In place of the ID of a limit that only the provider knows. */
+const REFUSED = "refused";
 /** How long a request that has to end is held, if OpenCode doesn't end it. */
 const ENDING_MS = 10_000;
 /** OpenCode reloads a plugin by closing it first. */
@@ -46,6 +53,8 @@ export interface Request {
   /** The model's name and ID, to know which limits it uses up. */
   model: string;
   ask: Ask;
+  /** The provider's name, where nobody tells its limits. */
+  provider?: string;
   /** Interrupts the session. */
   end?: () => Promise<unknown>;
 }
@@ -146,6 +155,43 @@ export function createPit({
     }
   }
 
+  /**
+   * The provider refused a request, because a limit was used up before anyone could stop: from
+   * another computer, or where nobody tells how much is left. Returns what to do with it when it's
+   * known, which can take hours, and null to leave it to OpenCode. `resetsAtMs` is what the provider says, or null.
+   */
+  async function refused(request: Request, resetsAtMs: number | null): Promise<"retry" | "end" | null> {
+    await loading;
+    const { key, model, ask, provider = "The provider" } = request;
+    if (!shared.saved.settings.isOn || shared.open === 0) return null;
+    const known = await askSafely(ask, key, 0);
+    const full = (known ? limitsFor(known.limits, model) : [])
+      .filter((limit) => limit.percent >= (resetsAtMs === null ? 100 : ALMOST_FULL) && limit.resetsAtMs !== null && limit.resetsAtMs > now())
+      .sort((left, right) => right.resetsAtMs! - left.resetsAtMs!);
+    const isSame = (limit: Limit) => resetsAtMs === null || Math.abs(limit.resetsAtMs! - resetsAtMs) < SAME_RESET_MS;
+    const limit = full.find(isSame) ?? (resetsAtMs === null ? undefined : { id: REFUSED, label: "Usage limit", resetsAtMs });
+    if (!limit) return null;
+
+    // A limit that only the provider knows does as the 5-hour or the weekly one, whichever is as long.
+    const isNamed = limit.id !== REFUSED;
+    const kind = isNamed ? kindOf(limit.label) : MAIN_LIMITS[limit.resetsAtMs! - now() <= FIVE_HOURS_MS ? 0 : 1]!.kind;
+    const action = actionOf(kind, { percent: 100, resetsAtMs: limit.resetsAtMs });
+    if (action !== "wait") return action;
+    const name = `${key}/${limit.id}`;
+    // Going past it didn't work.
+    delete shared.saved.passes[name];
+    warnings.delete(name);
+    const entry: Entry = stops.get(name) ?? {
+      stop: { key: name, limit: { provider: known?.provider ?? provider, label: limit.label, percent: 100 }, sinceMs: now(), untilMs: limit.resetsAtMs },
+      source: { key, limitID: limit.id, kind, ask, names: [name] },
+      waiting: new Map(),
+      isChecking: false,
+    };
+    entry.stop.limit!.percent = 100;
+    stops.set(name, entry);
+    return (await waitAt(entry, request)) ? "retry" : null;
+  }
+
   function waitAt(entry: Entry, { sessionID }: Request): Promise<boolean> {
     return new Promise((resolve) => {
       // A session has one request at a time, so an older one was interrupted.
@@ -183,7 +229,8 @@ export function createPit({
     const isNear = ({ label, percent }: Limit) => percent >= settingsOf(settings, kindOf(label)).stopAt - NEAR;
     if (!known || limitsFor(known.limits, model).some(isNear)) known = await askSafely(ask, key, NEAR_AGE_MS);
     else void askSafely(ask, key, FAR_AGE_MS);
-    if (!known) return undefined;
+    // Where nobody tells the limits, a refusal of another session is all there is.
+    if (!known) return stops.get(`${key}/${REFUSED}`);
 
     const { provider } = known;
     const limits = limitsFor(known.limits, model);
@@ -423,7 +470,7 @@ export function createPit({
     await rename(partial, path);
   }
 
-  return { open, gate, look, stop, goOn, change, forget, tick, status, listen, ready: loading };
+  return { open, gate, refused, look, stop, goOn, change, forget, tick, status, listen, ready: loading };
 }
 
 export type Pit = ReturnType<typeof createPit>;

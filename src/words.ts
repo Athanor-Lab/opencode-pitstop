@@ -12,7 +12,7 @@ export function lineOf(status: Status, nowMs: number, shown: readonly string[] =
   // The one that holds a session on screen comes first.
   const stop = stopOn(status, shown) ?? status.stops[0];
   if (stop) return { isStop: true, text: [reasonOf(stop), endOf(stop, nowMs), waitingOf(stop)].filter(Boolean).join(" \u00b7 ") };
-  if (status.isBlind) return { isStop: false, text: "opencode-pitstop needs opencode-gauges to know your limits" };
+  if (status.isBlind) return { isStop: false, text: "Pit stop can't read your limits: add opencode-gauges" };
   return null;
 }
 

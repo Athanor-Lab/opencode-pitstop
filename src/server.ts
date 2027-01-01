@@ -1,11 +1,14 @@
 import { Plugin } from "@opencode/plugin";
-import { readLimits } from "./limits.js";
-import { createPit, type Ask } from "./pit.js";
+import { createAsk, type Answer } from "./ask.js";
+import { createPit, type Request } from "./pit.js";
+import { isRefusal, resetOf } from "./refusal.js";
 import { Gauges, PitStop } from "./rpc.js";
 import type { Change } from "./settings.js";
 import { RPC_ID } from "./types.js";
 
 const TICK_MS = 5_000;
+/** In a variable, because this plugin works also where it isn't installed. */
+const READER: string = "opencode-gauges/limits";
 /** After these a session has no request any more. */
 const ENDINGS = new Set(["session.execution.interrupted", "session.execution.failed", "session.deleted"]);
 
@@ -18,7 +21,13 @@ export default Plugin.define({
     const close = pit.open();
     const listening = new AbortController();
     const gauges = context.rpc(Gauges);
-    const ask: Ask = async (id, maxAgeMs) => readLimits(await gauges.limits({ id, maxAgeMs }));
+    const ask = createAsk(
+      (id, maxAgeMs) => gauges.limits({ id, maxAgeMs }),
+      async () => {
+        const { createLimitsReader } = (await import(READER)) as { createLimitsReader: (plugin: unknown) => Answer };
+        return createLimitsReader(context);
+      },
+    );
     const status = () => ({ ...pit.status() });
 
     const { events } = await context.rpc.register(PitStop, {
@@ -49,7 +58,7 @@ export default Plugin.define({
       readonly sessionID: string;
       readonly model: { readonly providerID: string; readonly id: string };
     }
-    async function hold({ sessionID, model }: Held): Promise<void> {
+    async function requestOf({ sessionID, model }: Held): Promise<Request> {
       const { providerID, id } = model;
       const [providers, models] = await Promise.all([
         context.provider.list().catch(() => null),
@@ -59,11 +68,19 @@ export default Plugin.define({
       const name = models?.data.find((item) => item.providerID === providerID && item.id === id)?.name ?? "";
       const key = provider?.integrationID ?? providerID;
       const end = () => context.session.interrupt({ sessionID, resume: false });
-      await pit.gate({ sessionID, key, model: `${name} ${id}`, ask, end });
+      return { sessionID, key, model: `${name} ${id}`, ask, end, ...(provider?.name ? { provider: provider.name } : {}) };
     }
+    const hold = async (held: Held) => pit.gate(await requestOf(held));
     // A compaction asks the model too.
     await context.session.hook("context", hold);
     await context.session.hook("compaction", hold);
+    // Too late to stop before the limit, but not to wait for its reset instead of failing.
+    await context.session.hook("retry", async (event) => {
+      const resetsAtMs = resetOf(event.error, Date.now());
+      if (!isRefusal(event.error) || resetsAtMs === undefined) return;
+      const next = await pit.refused(await requestOf(event), resetsAtMs);
+      if (next) event.decision = next === "retry" ? { retry: true, delay: 0 } : { retry: false };
+    });
 
     void (async () => {
       for await (const { type, data } of context.event.subscribe({ signal: listening.signal })) {

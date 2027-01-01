@@ -30,8 +30,14 @@ function open(limits: Limit[] | null | Error, file: string | null = null, shared
     void pit.gate({ sessionID, key, model, ask, end }).then(() => (request.hasLeft = true));
     return request;
   }
+  /** The provider refuses a request, and tells what follows. */
+  function refuse(sessionID: string, resetsAtMs: number | null, key = "claude-agent") {
+    const refusal = { next: undefined as string | null | undefined };
+    void pit.refused({ sessionID, key, model: "Claude Opus 5.6 opus", ask, provider: "OpenRouter" }, resetsAtMs).then((next) => (refusal.next = next));
+    return refusal;
+  }
   const settle = () => Bun.sleep(5);
-  return { world, pit, send, settle, close };
+  return { world, pit, send, refuse, settle, close };
 }
 
 const at = (limit: Limit, percent: number): Limit => ({ ...limit, percent });
@@ -157,6 +163,83 @@ test("a request can end instead of waiting, and never leaves", async () => {
   pit.forget("main");
   await settle();
   expect(request.hasLeft).toBe(true);
+});
+
+test("a request that the provider refuses waits for the reset, and is tried again", async () => {
+  // Nothing was known yet about what another computer used.
+  const { pit, refuse, settle, world } = open([at(FIVE_HOURS, 100), at(WEEK, 60)]);
+  const refusal = refuse("main", START + 2 * HOUR + 60_000);
+  await settle();
+  expect(refusal.next).toBeUndefined();
+  expect(world.asked).toEqual([0]);
+  expect(pit.status().stops).toMatchObject([{ key: "claude-agent/five", limit: { provider: "Claude", percent: 100 }, untilMs: START + 2 * HOUR, sessions: ["main"] }]);
+  world.now = START + 2 * HOUR + 31_000;
+  world.limits = [{ ...FIVE_HOURS, percent: 1, resetsAtMs: START + 7 * HOUR }];
+  await pit.tick();
+  await settle();
+  expect(refusal.next).toBe("retry");
+});
+
+test("waits also where nobody tells the limits, and the other sessions with it", async () => {
+  const { pit, refuse, send, settle, world } = open(null);
+  const refusal = refuse("main", START + 3 * HOUR, "openrouter");
+  await settle();
+  const other = send("other", "GPT", "openrouter");
+  const elsewhere = send("elsewhere", "GPT", "openai");
+  await settle();
+  expect([other.hasLeft, elsewhere.hasLeft]).toEqual([false, true]);
+  expect(pit.status().stops).toMatchObject([{ limit: { provider: "OpenRouter", label: "Usage limit", percent: 100 }, untilMs: START + 3 * HOUR, sessions: ["main", "other"] }]);
+  world.now = START + 3 * HOUR + 31_000;
+  await pit.tick();
+  await settle();
+  expect([refusal.next, other.hasLeft]).toEqual(["retry", true]);
+});
+
+test("a refusal does what was chosen for its limit", async () => {
+  const { pit, refuse, settle } = open([at(FIVE_HOURS, 100)]);
+  const five = async (own: object, resetsAtMs: number | null = START + 2 * HOUR) => {
+    await pit.change({ limits: { "5-hour": own } });
+    const refusal = refuse("main", resetsAtMs);
+    await settle();
+    return refusal.next;
+  };
+  expect(await five({ action: "end" })).toBe("end");
+  // Left to OpenCode.
+  expect(await five({ action: "warn" })).toBeNull();
+  await pit.change({ isOn: false });
+  expect(await five({ action: "wait" })).toBeNull();
+  await pit.change({ isOn: true });
+  // A limit that only the provider knows resets in 4 days, and the weekly one is waited for only up to 24 hours.
+  expect(await five({}, START + 96 * HOUR)).toBeNull();
+  await pit.change({ limits: { weekly: { maxWaitHours: null } } });
+  expect(await five({}, START + 96 * HOUR)).toBeUndefined();
+});
+
+test("a refusal that says nothing waits only for a limit that is surely used up", async () => {
+  const { refuse, settle, world } = open([at(FIVE_HOURS, 98)]);
+  const first = refuse("one", null);
+  await settle();
+  expect(first.next).toBeNull();
+  world.limits = [at(FIVE_HOURS, 100)];
+  const second = refuse("two", null);
+  await settle();
+  expect(second.next).toBeUndefined();
+});
+
+test("going on lets a refused request try again, and an interrupted one is left alone", async () => {
+  const { pit, refuse, settle } = open([at(FIVE_HOURS, 100)]);
+  const [one, two] = [refuse("one", null), refuse("two", null)];
+  await settle();
+  pit.forget("one");
+  await settle();
+  expect([one.next, two.next]).toEqual([null, undefined]);
+  await pit.goOn();
+  await settle();
+  expect(two.next).toBe("retry");
+  // Refused again: what was let past doesn't count any more.
+  const again = refuse("two", null);
+  await settle();
+  expect(again.next).toBeUndefined();
 });
 
 test("who waits ends too, when the user chooses it in the meantime", async () => {

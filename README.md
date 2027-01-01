@@ -10,7 +10,9 @@ No task cut in half, no "continue" to type at three in the morning.
 [![npm](https://img.shields.io/npm/v/opencode-pitstop?color=cb3837)](https://www.npmjs.com/package/opencode-pitstop)
 [![MIT license](https://img.shields.io/badge/license-MIT-7fd88f)](https://github.com/Athanor-Lab/opencode-pitstop/blob/master/LICENSE)
 
-<img src="https://raw.githubusercontent.com/Athanor-Lab/opencode-pitstop/master/assets/desktop.png" alt="A stopped session. Above the message box: Claude's 5-hour limit is at 98%, goes on at 03:13, in 2h 10m. At the right the Activity card says Stopped, 5-hour 98%, Resumes at 03:13" width="740">
+<img src="https://raw.githubusercontent.com/Athanor-Lab/opencode-pitstop/master/assets/demo.gif" alt="A session in the terminal. At 98% of the 5-hour limit it stops and says until when, then the limit resets, it goes on by itself and writes the tests" width="860">
+
+<sub>OpenCode in a real terminal, with [opencode-gauges](https://github.com/Athanor-Lab/opencode-gauges) at the right. The percentages are simulated, and the wait is cut.</sub>
 
 </div>
 
@@ -18,20 +20,24 @@ No task cut in half, no "continue" to type at three in the morning.
 
 - **Stops in time.** At 97% of a limit, each agent finishes its current step and waits. Subagents too. The files stay as the last step left them, and nothing fails.
 - **Goes on by itself.** When the limit resets, every agent starts again from where it was. You don't have to be there.
+- **Waits also when it's too late.** If another computer used up the limit, or your provider doesn't tell how much is left, the refused request waits for the reset and is tried again. OpenCode alone would stop there with an error.
 - **Warns you first,** 7 points before the stop.
 - **Asks nothing of you.** You decide once, in the settings, and when a limit comes that's what happens. Without a choice it waits and goes on by itself. Each session says why it's stopped, at what time it goes on and in how long.
 - **Stops when you say so.** `/pitstop` holds everything while you close the laptop or change network, and `/pitstop` again lets it go.
 
 ## Install
 
-It needs [opencode-gauges](https://github.com/Athanor-Lab/opencode-gauges), which reads how much is left with 40 providers, Claude, ChatGPT and Copilot among them. Add both:
-
 ```sh
-opencode plugin add opencode-gauges
 opencode plugin add opencode-pitstop
 ```
 
 That's all. In the desktop app, choose **Enable** when it asks. Requires OpenCode 2.5.1 or later, and 2.6.7 or later for the desktop app.
+
+It knows how much is left with 40 providers, Claude, ChatGPT and Copilot among them, thanks to [opencode-gauges](https://github.com/Athanor-Lab/opencode-gauges), which comes along. Add that one too to see the limits beside the chat, and when the work goes on:
+
+```sh
+opencode plugin add opencode-gauges
+```
 
 ## Commands
 
@@ -41,6 +47,8 @@ That's all. In the desktop app, choose **Enable** when it asks. Requires OpenCod
 | `/pitstop-settings` | Opens the settings: what each limit does, and where |
 
 In the desktop app they are in the command palette, and the settings in **Settings > Pit stop**. They hold in every window.
+
+<img src="https://raw.githubusercontent.com/Athanor-Lab/opencode-pitstop/master/assets/desktop.png" alt="A stopped session. Above the message box: Claude's 5-hour limit is at 98%, goes on at 03:13, in 2h 10m. At the right the Activity card says Stopped, 5-hour 98%, Resumes at 03:13" width="740">
 
 ## Settings
 
@@ -57,7 +65,8 @@ The 5-hour limit and the weekly one have settings of their own, and so has every
 
 ## When it stops, and when it doesn't
 
-- It stops at a limit that has a percentage and a reset time. A balance in dollars has neither, so it never stops for one.
+- It stops before a limit that has a percentage and a reset time. A balance in dollars has neither, so it never stops for one.
+- A request refused because a limit is used up does what you chose for that limit, and waits if the reset is near enough. Short limits, like the requests in a minute, are left to OpenCode.
 - It waits for a limit that resets within 24 hours. A weekly limit that resets in four days only warns you, because nobody wants an agent that sleeps until Tuesday. You can change that.
 - A limit that counts one model only stops the agents that use that model.
 - If you change your mind during a stop, `/pitstop` or a click on **go on now** lets them go, and Esc cancels the request as usual.
@@ -70,7 +79,7 @@ The 5-hour limit and the weekly one have settings of their own, and so has every
 - **After a long stop the first step costs more.** Providers forget a conversation after a while, from minutes to an hour, and then it has to be sent again in full. It's the same when you come back to an old session.
 - OpenCode has to stay open, and the computer awake. If it slept through the reset, the agents go on when it wakes up.
 - A stop by hand survives a restart of OpenCode.
-- It never sees your sign-ins, and makes no network requests. It asks opencode-gauges for percentages and reset times, and saves its settings in `~/.local/state/opencode-pitstop`.
+- It makes no network requests of its own, and has no telemetry. The percentages and the reset times come from opencode-gauges, which asks each provider with the sign-in that OpenCode already has. The settings are in `~/.local/state/opencode-pitstop`.
 
 ## Contributing
 
