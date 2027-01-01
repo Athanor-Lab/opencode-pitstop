@@ -14,7 +14,7 @@ Only the [latest version on npm](https://www.npmjs.com/package/opencode-pitstop)
 
 ## What the plugin promises
 
-- From [opencode-gauges](https://github.com/Athanor-Lab/opencode-gauges) it takes percentages and reset times, and nothing else. Where you have that plugin, this one never sees a sign-in.
+- From [opencode-gauges](https://github.com/Athanor-Lab/opencode-gauges) it takes percentages and reset times, and nothing else. Where you have that plugin, this one never reads a sign-in, also when that one doesn't answer.
 - Where you don't, the reader of opencode-gauges runs inside this plugin. It reads the sign-in that is saved for a provider and sends it only to that provider, to ask how much is left. It can't reach your sessions. Its version is fixed, so a new one comes only with a new version of this plugin.
 - It makes no other network requests, and never reads what you write or what the agents answer.
 - It saves only its settings and times, in `~/.local/state/opencode-pitstop`.

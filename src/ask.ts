@@ -4,16 +4,32 @@ import type { Ask } from "./pit.js";
 /** Answers as opencode-gauges does, whoever it is. */
 export type Answer = (id: string, maxAgeMs: number | null) => Promise<unknown>;
 
+interface Sources {
+  /** The plugin, over RPC. */
+  gauges: Answer;
+  /** Whether the user has that plugin, also if it doesn't answer. Null while the plugins start. */
+  hasGauges: () => Promise<boolean | null>;
+  /** Its reader, which comes along as a dependency and reads sign-ins in here. */
+  loadReader: () => Promise<Answer>;
+}
+
 /**
- * Asks opencode-gauges, so that the limits on screen and the ones used here are the same. Where
- * it isn't loaded, its own reader comes along as a dependency. Throws when there is neither.
+ * Asks opencode-gauges, so that the limits on screen and the ones used here are the same. Only
+ * who doesn't have it gets its reader instead. Throws when nobody can answer.
  */
-export function createAsk(gauges: Answer, loadReader: () => Promise<Answer>): Ask {
+export function createAsk({ gauges, hasGauges, loadReader }: Sources): Ask {
+  let hasAnswered = false;
   let reader: Promise<Answer | null> | undefined;
   return async (id, maxAgeMs) => {
     try {
-      return readLimits(await gauges(id, maxAgeMs));
+      const answer = await gauges(id, maxAgeMs);
+      hasAnswered = true;
+      return readLimits(answer);
     } catch (error) {
+      // With a doubt, it's there: a request without limits is better than reading a sign-in here too.
+      const isThere = hasAnswered || (await hasGauges().catch(() => true));
+      if (isThere === null) return null;
+      if (isThere) throw error;
       const read = await (reader ??= loadReader().catch(() => null));
       if (!read) throw error;
       return readLimits(await read(id, maxAgeMs));
