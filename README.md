@@ -2,8 +2,8 @@
 
 # Pit stop for OpenCode
 
-**Your agents stop just before the plan's limit runs out, and go on by themselves when it resets.**<br>
-No task cut in half, no "continue" to type at three in the morning.
+**Pauses your agents just before a usage limit runs out, and resumes them by itself when it resets.**<br>
+Claude's 5-hour and weekly limits, ChatGPT, Copilot and more. No "continue" to type at three in the morning.
 
 [![OpenCode V2](https://img.shields.io/badge/OpenCode-V2-0D9373)](https://opencode.ai)
 [![Terminal and desktop](https://img.shields.io/badge/works_in-terminal_%2B_desktop-3b5bfd)](#install)
