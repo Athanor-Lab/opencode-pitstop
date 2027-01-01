@@ -189,7 +189,10 @@ export function createPit({
     };
     entry.stop.limit!.percent = 100;
     stops.set(name, entry);
-    return (await waitAt(entry, request)) ? "retry" : null;
+    if (!(await waitAt(entry, request))) return null;
+    // A new try doesn't pass from `gate`, so a stop asked for in the meantime is up to this one.
+    for (let byHand = stops.get(BY_HAND); byHand; byHand = stops.get(BY_HAND)) if (!(await waitAt(byHand, request))) return null;
+    return "retry";
   }
 
   function waitAt(entry: Entry, { sessionID }: Request): Promise<boolean> {

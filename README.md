@@ -79,7 +79,7 @@ The 5-hour limit and the weekly one have settings of their own, and so has every
 - **After a long stop the first step costs more.** Providers forget a conversation after a while, from minutes to an hour, and then it has to be sent again in full. It's the same when you come back to an old session.
 - OpenCode has to stay open, and the computer awake. If it slept through the reset, the agents go on when it wakes up.
 - A stop by hand survives a restart of OpenCode.
-- It makes no network requests of its own, and has no telemetry. The percentages and the reset times come from opencode-gauges, which asks each provider with the sign-in that OpenCode already has. The settings are in `~/.local/state/opencode-pitstop`.
+- It has no telemetry. The only network requests are to your providers, to ask how much is left: opencode-gauges makes them, with the sign-in that is already saved. [SECURITY.md](https://github.com/Athanor-Lab/opencode-pitstop/blob/master/SECURITY.md) says what goes where. The settings are in `~/.local/state/opencode-pitstop`.
 
 ## Contributing
 
