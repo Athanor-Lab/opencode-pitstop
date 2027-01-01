@@ -10,7 +10,7 @@ No task cut in half, no "continue" to type at three in the morning.
 [![npm](https://img.shields.io/npm/v/opencode-pitstop?color=cb3837)](https://www.npmjs.com/package/opencode-pitstop)
 [![MIT license](https://img.shields.io/badge/license-MIT-7fd88f)](https://github.com/Athanor-Lab/opencode-pitstop/blob/master/LICENSE)
 
-<img src="https://raw.githubusercontent.com/Athanor-Lab/opencode-pitstop/master/assets/desktop.png" alt="A stopped request in the chat: Your request has been stopped until 22:51. Claude's 5-hour limit is almost used up. You don't have to do anything: it goes on by itself. Below, Show the options, only if you don't want to wait" width="740">
+<img src="https://raw.githubusercontent.com/Athanor-Lab/opencode-pitstop/master/assets/desktop.png" alt="A stopped session. Above the message box: Claude's 5-hour limit is at 98%, goes on at 03:13, in 2h 10m. At the right the Activity card says Stopped, 5-hour 98%, Resumes at 03:13" width="740">
 
 </div>
 
@@ -19,7 +19,7 @@ No task cut in half, no "continue" to type at three in the morning.
 - **Stops in time.** At 97% of a limit, each agent finishes its current step and waits. Subagents too. The files stay as the last step left them, and nothing fails.
 - **Goes on by itself.** When the limit resets, every agent starts again from where it was. You don't have to be there.
 - **Warns you first,** 7 points before the stop.
-- **Asks nothing of you.** The chat says "Your request has been stopped until 14:00", and that it goes on by itself. Nothing spins as if it was working. If you don't want to wait, **Show the options** lets it go on at once or cancels it.
+- **Asks nothing of you.** You decide once, in the settings, and when a limit comes that's what happens. Without a choice it waits and goes on by itself. Each session says why it's stopped, at what time it goes on and in how long.
 - **Stops when you say so.** `/pitstop` holds everything while you close the laptop or change network, and `/pitstop` again lets it go.
 
 ## Install
@@ -38,17 +38,29 @@ That's all. In the desktop app, choose **Enable** when it asks. Requires OpenCod
 | Command | What it does |
 | --- | --- |
 | `/pitstop` | Stops the agents after their current step, or lets them go on |
-| `/pitstop-settings` | Chooses when they stop by themselves, and what each limit does |
+| `/pitstop-settings` | Opens the settings: what each limit does, and where |
 
-In the desktop app they are in the command palette, and the choices are in **Settings > Pit stop**. A choice holds in every window.
+In the desktop app they are in the command palette, and the settings in **Settings > Pit stop**. They hold in every window.
+
+## Settings
+
+The 5-hour limit and the weekly one have settings of their own, and so has every other limit of your plans. A limit for a single model, like the weekly one for Fable, does the same as the weekly limit until you change it.
+
+| Setting | Choices |
+| --- | --- |
+| **When it's almost used up** | Wait for the reset, then go on by itself (default). End the request. Don't stop, only warn me |
+| **Stop** | At 97% of a limit (default), or anywhere from 50% to 99% |
+| **Wait for a reset** | Up to 5 hours, 24 hours (default), 3 days, or as long as it takes |
+| **Warn me** | 7 points before (default), 15, 3, or not at all |
+
+<img src="https://raw.githubusercontent.com/Athanor-Lab/opencode-pitstop/master/assets/settings.png" alt="The settings in the desktop app, with a row for the 5-hour limit and one for the weekly limit" width="740">
 
 ## When it stops, and when it doesn't
 
 - It stops at a limit that has a percentage and a reset time. A balance in dollars has neither, so it never stops for one.
-- It stops for a limit that resets within 24 hours. A weekly limit that resets in four days only warns you, because nobody wants an agent that sleeps until Tuesday.
-- **Each limit can have its own rule:** the 5-hour one, the weekly one, or the one of a single model. In `/pitstop-settings` choose whether it stops within 24 hours of its reset, always, or never and only warns.
+- It waits for a limit that resets within 24 hours. A weekly limit that resets in four days only warns you, because nobody wants an agent that sleeps until Tuesday. You can change that.
 - A limit that counts one model only stops the agents that use that model.
-- Enter never spends what is left by mistake: the first option is always to keep waiting. Esc shows the options, and a second Esc cancels the request.
+- If you change your mind during a stop, `/pitstop` or a click on **go on now** lets them go, and Esc cancels the request as usual.
 - After you let them go on, they aren't stopped again for the same limit until it resets.
 - When the numbers can't be read, the agents go on.
 - With `opencode run`, where nobody can answer, it waits for the reset and then finishes.

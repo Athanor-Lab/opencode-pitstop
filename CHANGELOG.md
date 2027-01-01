@@ -11,6 +11,6 @@ The first version.
 ### Added
 
 - Every agent stops after its current step when a limit of the plan reaches 97%, and goes on by itself when the limit resets.
-- A stopped request says so in its chat: "Your request has been stopped until 14:00", and that there is nothing to do. The options to go on now or cancel it are one step further. OpenCode shows it as waiting, not as working, in the terminal, in the desktop app and in every other client.
+- Nothing is asked when it happens: the settings already say what to do. A stopped session says why, at what time it goes on and in how long, above the message box and, with opencode-gauges, in the Activity card. In the terminal the animation of a request that runs stands still.
 - `/pitstop` stops the agents by hand and lets them go on.
-- `/pitstop-settings`, or the page in the desktop app's settings, chooses when they stop, and a rule for each limit: stop if it resets within 24 hours, always stop, or only warn.
+- `/pitstop-settings`, or the page in the desktop app's settings, has settings of their own for the 5-hour limit, the weekly one and every other: wait for the reset and go on, end the request or only warn, at which percentage, and how long to wait at most.

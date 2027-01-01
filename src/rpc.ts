@@ -9,9 +9,10 @@ const STATUS = {
     stops: { type: "array" },
     warnings: { type: "array" },
     limits: { type: "array" },
+    ended: { type: ["object", "null"] },
     isBlind: { type: "boolean" },
   },
-  required: ["settings", "stops", "warnings", "limits", "isBlind"],
+  required: ["settings", "stops", "warnings", "limits", "ended", "isBlind"],
 } as const;
 
 /** What the windows ask the server. Every method answers with the `Status` that follows. */
@@ -29,9 +30,20 @@ export const PitStop = Rpc.define({
         type: "object",
         properties: {
           isOn: { type: "boolean" },
-          stopAt: { type: "number" },
-          /** By the limit's name. */
-          rules: { type: "object", additionalProperties: { enum: ["soon", "always", "never"] } },
+          warnBefore: { type: "number" },
+          /** By the limit's kind. Null takes it back to what it does by itself. */
+          limits: {
+            type: "object",
+            additionalProperties: {
+              type: ["object", "null"],
+              properties: {
+                action: { enum: ["wait", "end", "warn"] },
+                stopAt: { type: "number" },
+                maxWaitHours: { type: ["number", "null"] },
+              },
+              additionalProperties: false,
+            },
+          },
         },
         additionalProperties: false,
       },

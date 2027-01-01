@@ -2,20 +2,19 @@
 // src/types.ts
 var RPC_ID = "opencode-pitstop";
 var CHANGED_EVENT = `rpc.${RPC_ID}.changed`;
-var SOON_HOURS = 24;
-var DEFAULT_SETTINGS = { isOn: true, stopAt: 97, rules: {} };
+var DEFAULT_LIMIT = { action: "wait", stopAt: 97, maxWaitHours: 24 };
+var DEFAULT_SETTINGS = { isOn: true, warnBefore: 7, limits: {} };
 
 // src/words.ts
 function lineOf(status, nowMs, shown = []) {
-  if (status.stops.some(({ asked }) => asked.some((id) => shown.includes(id))))
-    return null;
-  const stop = status.stops.find(({ sessions }) => sessions.some((id) => shown.includes(id))) ?? status.stops[0];
+  const stop = stopOn(status, shown) ?? status.stops[0];
   if (stop)
     return { isStop: true, text: [reasonOf(stop), endOf(stop, nowMs), waitingOf(stop)].filter(Boolean).join(" · ") };
   if (status.isBlind)
     return { isStop: false, text: "opencode-pitstop needs opencode-gauges to know your limits" };
   return null;
 }
+var stopOn = ({ stops }, shown) => stops.find(({ sessions }) => sessions.some((id) => shown.includes(id)));
 function reasonOf({ limit }) {
   return limit ? `${nameOfLimit(limit)} is at ${percentOf(limit.percent)}` : "Stopped by you";
 }
@@ -31,15 +30,26 @@ function waitingOf({ sessions }) {
     return "each agent stops after its current step";
   return `${sessions.length} ${sessions.length === 1 ? "agent waits" : "agents wait"}`;
 }
-function warningOf({ provider, label, percent, resetsAtMs, isStopping, rule }, settings, nowMs) {
+function warningOf({ provider, label, percent, resetsAtMs, next, settings }, nowMs) {
   const start = `${nameOfLimit({ provider, label })} is at ${percentOf(percent)}.`;
-  if (isStopping && resetsAtMs !== null)
+  if (next === "wait")
     return `${start} At ${settings.stopAt}% your work stops, and goes on by itself at ${clockOf(resetsAtMs, nowMs)}.`;
-  if (rule === "never")
+  if (next === "end")
+    return `${start} At ${settings.stopAt}% your requests end, until it resets at ${clockOf(resetsAtMs, nowMs)}.`;
+  if (settings.action === "warn")
     return `${start} You chose only to be warned about it.`;
   if (resetsAtMs === null)
     return `${start} Nobody knows when it resets, so your work won't stop for it.`;
-  return `${start} It resets in ${spanOf(resetsAtMs - nowMs)}, too late to wait, so your work won't stop for it. /pitstop-settings can change that.`;
+  return `${start} It resets in ${spanOf(resetsAtMs - nowMs)}, longer than you want to wait, so your work won't stop for it. /pitstop-settings can change that.`;
+}
+function stopNewsOf({ limit, untilMs }, nowMs) {
+  if (!limit || untilMs === null)
+    return null;
+  return `${nameOfLimit(limit)} is at ${percentOf(limit.percent)}. Your work goes on by itself at ${clockOf(untilMs, nowMs)}.`;
+}
+function endingOf({ provider, label, percent, resetsAtMs }, nowMs) {
+  const start = `${nameOfLimit({ provider, label })} is at ${percentOf(percent)}, and you chose to end requests there.`;
+  return `${start} It resets at ${clockOf(resetsAtMs, nowMs)}. /pitstop-settings can change that.`;
 }
 function labelOf(label) {
   const [first = "", ...others] = label.split("·").map((part) => part.trim());
@@ -58,28 +68,45 @@ function clockOf(ms, nowMs) {
   return time.toDateString() === new Date(nowMs).toDateString() ? clock : `${WEEKDAYS[time.getDay()]} ${clock}`;
 }
 function spanOf(ms) {
-  const minutes = Math.max(1, Math.ceil(ms / 60000));
+  const minutes = Math.max(1, Math.floor(ms / 60000));
   const hours = Math.floor(minutes / 60);
   const [big, small] = hours >= 24 ? [`${Math.floor(hours / 24)}d`, hours % 24 && `${hours % 24}h`] : [hours && `${hours}h`, minutes % 60 && `${minutes % 60}m`];
   return [big, small].filter(Boolean).join(" ");
 }
-var STOP_CHOICES = [99, 97, 95, 90, 80, 0].map((value) => ({
-  value,
-  title: `${value === 0 ? "Never, only when I ask" : `At ${value}% of a limit`}${value === DEFAULT_SETTINGS.stopAt ? " (default)" : ""}`
-}));
-var RULE_CHOICES = [
-  { value: "soon", title: `Stop if it resets within ${SOON_HOURS} hours (default)`, short: `stops within ${SOON_HOURS}h` },
-  { value: "always", title: "Always stop, and wait", short: "always stops" },
-  { value: "never", title: "Never stop, only warn me", short: "only warns" }
-];
 var nameOfLimit = ({ provider, label }) => `${provider}'s ${labelOf(label)}`;
-var settingsFor = (stopAt) => stopAt === 0 ? { isOn: false } : { isOn: true, stopAt };
-var choiceOf = ({ isOn, stopAt }) => isOn ? stopAt : 0;
+function titleOf({ label }) {
+  const text = labelOf(label);
+  return text[0].toUpperCase() + text.slice(1);
+}
+var choices = (standard, titles) => titles.map(([value, title]) => ({ value, title: value === standard ? `${title} (default)` : title }));
+var ACTION_CHOICES = choices(DEFAULT_LIMIT.action, [
+  ["wait", "Wait for the reset, then go on by itself"],
+  ["end", "End the request"],
+  ["warn", "Don't stop, only warn me"]
+]);
+var STOP_CHOICES = choices(DEFAULT_LIMIT.stopAt, [99, 97, 95, 90, 80, 70, 50].map((value) => [value, `At ${value}%`]));
+var WAIT_CHOICES = choices(DEFAULT_LIMIT.maxWaitHours, [
+  [5, "Up to 5 hours"],
+  [24, "Up to 24 hours"],
+  [72, "Up to 3 days"],
+  [null, "As long as it takes"]
+]);
+var WARN_CHOICES = choices(DEFAULT_SETTINGS.warnBefore, [
+  [15, "15 points before"],
+  [7, "7 points before"],
+  [3, "3 points before"],
+  [0, "No early warning"]
+]);
+var titleIn = (list, value) => list.find((choice) => choice.value === value)?.title.replace(" (default)", "") ?? String(value);
+var canBeFar = ({ kind }) => !/^\d-hour/.test(kind);
+var usedOf = ({ used }) => used.length ? `${used.map(({ provider, percent }) => `${provider} ${percentOf(percent)}`).join(", ")} used` : "None of your plans has it now";
 
 // src/news.ts
 function createTeller() {
   const told = new Map;
   let wasWaiting = false;
+  let toldStop = "";
+  let toldEndingMs = null;
   function read(status, nowMs, shown) {
     const news = [];
     for (const warning of status.warnings) {
@@ -87,15 +114,33 @@ function createTeller() {
       if (told.has(name) && told.get(name) === warning.resetsAtMs)
         continue;
       told.set(name, warning.resetsAtMs);
-      news.push({ title: "Pit stop ahead", message: warningOf(warning, status.settings, nowMs), isForAway: false });
+      news.push({ title: "Pit stop ahead", message: warningOf(warning, nowMs), isForAway: false });
     }
-    if (wasWaiting && status.stops.length === 0)
+    const { ended, stops } = status;
+    const isShown = (sessionID) => !shown || shown.includes(sessionID);
+    const endedMs = ended?.atMs ?? 0;
+    if (ended && toldEndingMs !== null && endedMs > toldEndingMs && isShown(ended.sessionID))
+      news.push({ title: "Request ended", message: endingOf(ended, nowMs), isForAway: true });
+    toldEndingMs = endedMs;
+    const stop = shown ? stopOn(status, shown) : stops.find(({ sessions }) => sessions.length > 0);
+    const message = stop && stopNewsOf(stop, nowMs);
+    const name = stop ? `${stop.key} ${stop.untilMs}` : "";
+    if (message && name !== toldStop)
+      news.push({ title: "Pit stop", message, isForAway: true });
+    if (stop)
+      toldStop = name;
+    if (wasWaiting && stops.length === 0)
       news.push({ title: "Pit stop over", message: "The agents go on", isForAway: true });
-    const isWaiting = status.stops.some(({ sessions }) => sessions.some((id) => !shown || shown.includes(id)));
-    wasWaiting = isWaiting || wasWaiting && status.stops.length > 0;
+    wasWaiting = stop !== undefined;
     return news;
   }
   return { read };
+}
+
+// src/settings.ts
+function parentOf(kind) {
+  const end = kind.indexOf("/");
+  return end > 0 ? kind.slice(0, end) : null;
 }
 
 // src/gui/init.ts
@@ -129,7 +174,7 @@ module.exports = plugin.defineWindow((ctx) => {
     else if (method !== "status")
       toast.Show({ title: "Pit stop isn't running", description: "Add opencode-pitstop to opencode.jsonc" });
   }
-  const change = (settings) => void ask("change", settings);
+  const change = (asked) => void ask("change", asked);
   function lineAbove(text, isStop) {
     return ui.row({ w: "full", gap: 10, px: 12, py: 8, mb: 6, align: "center", radius: 8, border: "border-weak", fill: isStop ? "status-warning-bg" : "surface-1" }, [
       ui.icon("clock", { size: 14, color: isStop ? "status-warning" : "text-weak" }),
@@ -152,28 +197,58 @@ module.exports = plugin.defineWindow((ctx) => {
     group: GROUP,
     run: () => void ask(status?.stops.length ? "goOn" : "stop")
   });
-  const choice = (id, title, description, value, options, choose) => ui.settingsRow({ id, title, description }, ui.select({
-    label: title,
-    value: String(value),
-    options: options.map((option) => ({ value: String(option.value), label: option.title })),
-    onChange: (event) => {
-      const chosen = options.find((option) => String(option.value) === event.value);
-      if (chosen)
-        choose(chosen.value);
-    }
-  }));
+  function select(label, value, options, choose) {
+    const known = options.some((option) => option.value === value) ? options : [...options, { value, title: titleIn(options, value) }];
+    return ui.select({
+      label,
+      value: String(value),
+      options: known.map((option) => ({ value: String(option.value), label: option.title })),
+      onChange: (event) => {
+        const chosen = known.find((option) => String(option.value) === event.value);
+        if (chosen)
+          choose(chosen.value);
+      }
+    });
+  }
+  function limitRow(limit) {
+    const { kind, follows, settings } = limit;
+    const { action, stopAt, maxWaitHours } = settings;
+    const title = titleOf(limit);
+    const set = (own) => change({ limits: { [kind]: own } });
+    const parent = parentOf(kind);
+    const actions = [
+      ...parent ? [{ value: "follow", title: `The same as the ${parent} limit` }] : [],
+      ...ACTION_CHOICES
+    ];
+    return ui.settingsRow({ id: kind, title, description: usedOf(limit) }, ui.col({ gap: 6, align: "end" }, [
+      select(`${title}: what happens`, follows ? "follow" : action, actions, (value) => set(value === "follow" ? null : { action: value })),
+      ...follows ? [] : [
+        ui.row({ gap: 6 }, [
+          select(`${title}: where`, stopAt, STOP_CHOICES, (value) => set({ stopAt: value })),
+          ...action === "wait" && canBeFar(limit) ? [select(`${title}: how long to wait`, maxWaitHours, WAIT_CHOICES, (value) => set({ maxWaitHours: value }))] : []
+        ])
+      ]
+    ]));
+  }
+  const ON_CHOICES = [
+    { value: true, title: "On" },
+    { value: false, title: "Off" }
+  ];
   ctx.AddSettingsPage({
     id: "pitstop",
     title: GROUP,
-    description: "Stops the agents just before your plan's limit runs out, and lets them go on when it resets",
+    description: "What happens when a limit of your plan is almost used up. Nothing is asked when it comes to that.",
     icon: "clock",
     render: (view) => view.Memo("settings", String(changed.Version()), () => {
       if (!status)
         return ui.text("Pit stop isn't running: add opencode-pitstop to opencode.jsonc", { size: 13, color: "text-weak" });
       const { settings, limits } = status;
       return ui.col({ w: "full" }, [
-        choice("stop-at", "When your work stops", "It finishes the current step first. You can also stop it yourself from the command palette.", choiceOf(settings), STOP_CHOICES, (value) => change(settingsFor(value))),
-        ...(settings.isOn ? limits : []).map((limit) => choice(limit.name, nameOfLimit(limit), `${Math.round(limit.percent)}% used`, limit.rule, RULE_CHOICES, (rule) => change({ rules: { [limit.name]: rule } })))
+        ui.settingsRow({ id: "on", title: "Pit stop", description: "When it's off, your work stops only if you do it yourself, from the command palette" }, select("Pit stop", settings.isOn, ON_CHOICES, (isOn) => change({ isOn }))),
+        ...settings.isOn ? [
+          ...limits.map(limitRow),
+          ui.settingsRow({ id: "warn", title: "Warn me", description: "Before a limit gets there" }, select("Warn me", settings.warnBefore, WARN_CHOICES, (warnBefore) => change({ warnBefore })))
+        ] : []
       ]);
     })
   });

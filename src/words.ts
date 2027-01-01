@@ -1,5 +1,5 @@
 /** What the windows say, in the terminal and in the desktop app. No UI here. */
-import { DEFAULT_SETTINGS, SOON_HOURS, type KnownLimit, type Rule, type Settings, type Status, type Stop, type Warning } from "./types.js";
+import { DEFAULT_LIMIT, DEFAULT_SETTINGS, type Action, type Ending, type KnownLimit, type LimitName, type Status, type Stop, type Warning } from "./types.js";
 
 export interface Line {
   /** Whether requests are waiting, or the plugin has a problem. */
@@ -7,55 +7,23 @@ export interface Line {
   text: string;
 }
 
-/**
- * The line above the message box, or null when there is nothing to say. `shown` are the sessions
- * on screen: one of them that waits has a question instead.
- */
+/** The line above the message box, or null when there is nothing to say. `shown` are the sessions on screen. */
 export function lineOf(status: Status, nowMs: number, shown: readonly string[] = []): Line | null {
-  if (status.stops.some(({ asked }) => asked.some((id) => shown.includes(id)))) return null;
   // The one that holds a session on screen comes first.
-  const stop = status.stops.find(({ sessions }) => sessions.some((id) => shown.includes(id))) ?? status.stops[0];
+  const stop = stopOn(status, shown) ?? status.stops[0];
   if (stop) return { isStop: true, text: [reasonOf(stop), endOf(stop, nowMs), waitingOf(stop)].filter(Boolean).join(" \u00b7 ") };
   if (status.isBlind) return { isStop: false, text: "opencode-pitstop needs opencode-gauges to know your limits" };
   return null;
 }
 
-export const OPTIONS = "options";
-export const WAIT = "wait";
-export const GO_ON = "go-on";
-export const CANCEL = "cancel";
+/** The stop that holds one of the given sessions. */
+export const stopOn = ({ stops }: Status, shown: readonly string[]): Stop | undefined =>
+  stops.find(({ sessions }) => sessions.some((id) => shown.includes(id)));
 
-/**
- * What a session says while its request waits. There is nothing to do, so the choices stay behind
- * one more step, for who looks for them. It stays still, so it doesn't count down.
- */
-export function questionOf(stop: Stop, nowMs: number, hasOptions = false) {
-  const { limit, untilMs } = stop;
-  // Not in the title, because the desktop app doesn't show it.
-  const say = (first: string, second: string) => `${first}\n${second}`;
-  const cancel = { value: CANCEL, label: "Cancel the request", description: "Nothing is sent" };
-  if (!limit || untilMs === null)
-    return {
-      text: say("Your request has been stopped.", "You used /pitstop, so it waits here until you let it go on."),
-      options: [{ value: GO_ON, label: "Go on now", description: "With everything else that you stopped" }, cancel],
-    };
-  const time = clockOf(untilMs, nowMs);
-  const stopped = `Your request has been stopped until ${time}.`;
-  if (!hasOptions)
-    return {
-      text: say(stopped, `${nameOfLimit(limit)} is almost used up. You don't have to do anything: it goes on by itself.`),
-      options: [{ value: OPTIONS, label: "Show the options", description: "Only if you don't want to wait" }],
-    };
-  const left = Math.round(100 - limit.percent);
-  return {
-    text: say(stopped, "What would you like to do?"),
-    // The first one is what Enter does.
-    options: [
-      { value: WAIT, label: "Keep waiting", description: `It goes on by itself at ${time}` },
-      { value: GO_ON, label: "Go on now", description: left > 0 ? `Uses the last ${left}% of the limit` : "The limit is used up, so it can fail" },
-      cancel,
-    ],
-  };
+/** In place of the animation of a request that runs. */
+export function shortOf({ untilMs }: Stop, nowMs: number): string {
+  if (untilMs === null) return "stopped by you";
+  return untilMs <= nowMs ? "goes on in a moment" : `stopped until ${clockOf(untilMs, nowMs)}`;
 }
 
 function reasonOf({ limit }: Stop): string {
@@ -75,13 +43,24 @@ function waitingOf({ sessions }: Stop): string {
 }
 
 /** What to tell once, when a limit is running out. */
-export function warningOf({ provider, label, percent, resetsAtMs, isStopping, rule }: Warning, settings: Settings, nowMs: number): string {
+export function warningOf({ provider, label, percent, resetsAtMs, next, settings }: Warning, nowMs: number): string {
   const start = `${nameOfLimit({ provider, label })} is at ${percentOf(percent)}.`;
-  if (isStopping && resetsAtMs !== null)
-    return `${start} At ${settings.stopAt}% your work stops, and goes on by itself at ${clockOf(resetsAtMs, nowMs)}.`;
-  if (rule === "never") return `${start} You chose only to be warned about it.`;
+  if (next === "wait") return `${start} At ${settings.stopAt}% your work stops, and goes on by itself at ${clockOf(resetsAtMs!, nowMs)}.`;
+  if (next === "end") return `${start} At ${settings.stopAt}% your requests end, until it resets at ${clockOf(resetsAtMs!, nowMs)}.`;
+  if (settings.action === "warn") return `${start} You chose only to be warned about it.`;
   if (resetsAtMs === null) return `${start} Nobody knows when it resets, so your work won't stop for it.`;
-  return `${start} It resets in ${spanOf(resetsAtMs - nowMs)}, too late to wait, so your work won't stop for it. /pitstop-settings can change that.`;
+  return `${start} It resets in ${spanOf(resetsAtMs - nowMs)}, longer than you want to wait, so your work won't stop for it. /pitstop-settings can change that.`;
+}
+
+/** What to tell when a stop begins. Nothing is asked: the settings already say what happens. */
+export function stopNewsOf({ limit, untilMs }: Stop, nowMs: number): string | null {
+  if (!limit || untilMs === null) return null;
+  return `${nameOfLimit(limit)} is at ${percentOf(limit.percent)}. Your work goes on by itself at ${clockOf(untilMs, nowMs)}.`;
+}
+
+export function endingOf({ provider, label, percent, resetsAtMs }: Ending, nowMs: number): string {
+  const start = `${nameOfLimit({ provider, label })} is at ${percentOf(percent)}, and you chose to end requests there.`;
+  return `${start} It resets at ${clockOf(resetsAtMs, nowMs)}. /pitstop-settings can change that.`;
 }
 
 /** "5-hour limit" stays as it is, and "Weekly · all models" becomes "weekly limit". */
@@ -106,9 +85,9 @@ export function clockOf(ms: number, nowMs: number): string {
   return time.toDateString() === new Date(nowMs).toDateString() ? clock : `${WEEKDAYS[time.getDay()]} ${clock}`;
 }
 
-/** The two biggest units: "4d 16h", "2h 10m", "5m". */
+/** The two biggest units, rounded down as opencode-gauges does: "4d 16h", "2h 10m", "5m". */
 export function spanOf(ms: number): string {
-  const minutes = Math.max(1, Math.ceil(ms / 60_000));
+  const minutes = Math.max(1, Math.floor(ms / 60_000));
   const hours = Math.floor(minutes / 60);
   const [big, small] =
     hours >= 24
@@ -117,23 +96,58 @@ export function spanOf(ms: number): string {
   return [big, small].filter(Boolean).join(" ");
 }
 
-/** 0 turns the stop off. */
-export const STOP_CHOICES = [99, 97, 95, 90, 80, 0].map((value) => ({
-  value,
-  title: `${value === 0 ? "Never, only when I ask" : `At ${value}% of a limit`}${value === DEFAULT_SETTINGS.stopAt ? " (default)" : ""}`,
-}));
-
-export const RULE_CHOICES: ReadonlyArray<{ value: Rule; title: string; short: string }> = [
-  { value: "soon", title: `Stop if it resets within ${SOON_HOURS} hours (default)`, short: `stops within ${SOON_HOURS}h` },
-  { value: "always", title: "Always stop, and wait", short: "always stops" },
-  { value: "never", title: "Never stop, only warn me", short: "only warns" },
-];
-/** Beside the limit's name in a list, where there is little room. */
-export const ruleText = (rule: Rule): string => RULE_CHOICES.find(({ value }) => value === rule)!.short;
-
 /** "Claude's weekly limit for Fable". */
-export const nameOfLimit = ({ provider, label }: Pick<KnownLimit, "provider" | "label">): string => `${provider}'s ${labelOf(label)}`;
+export const nameOfLimit = ({ provider, label }: LimitName): string => `${provider}'s ${labelOf(label)}`;
 
-/** The settings that follow from a choice of `STOP_CHOICES`. */
-export const settingsFor = (stopAt: number): Partial<Settings> => (stopAt === 0 ? { isOn: false } : { isOn: true, stopAt });
-export const choiceOf = ({ isOn, stopAt }: Settings): number => (isOn ? stopAt : 0);
+/** "Weekly limit for Fable", for every provider that has one. */
+export function titleOf({ label }: Pick<KnownLimit, "label">): string {
+  const text = labelOf(label);
+  return text[0]!.toUpperCase() + text.slice(1);
+}
+
+export interface Choice<T> {
+  value: T;
+  title: string;
+}
+const choices = <T>(standard: T, titles: ReadonlyArray<readonly [T, string]>): Array<Choice<T>> =>
+  titles.map(([value, title]) => ({ value, title: value === standard ? `${title} (default)` : title }));
+
+export const ACTION_CHOICES = choices<Action>(DEFAULT_LIMIT.action, [
+  ["wait", "Wait for the reset, then go on by itself"],
+  ["end", "End the request"],
+  ["warn", "Don't stop, only warn me"],
+]);
+/** Beside a title, where there is little room. */
+export const SHORT_ACTIONS: Record<Action, string> = { wait: "wait, then go on", end: "end the request", warn: "only warn me" };
+export const STOP_CHOICES = choices(DEFAULT_LIMIT.stopAt, [99, 97, 95, 90, 80, 70, 50].map((value) => [value, `At ${value}%`] as const));
+export const WAIT_CHOICES = choices<number | null>(DEFAULT_LIMIT.maxWaitHours, [
+  [5, "Up to 5 hours"],
+  [24, "Up to 24 hours"],
+  [72, "Up to 3 days"],
+  [null, "As long as it takes"],
+]);
+export const WARN_CHOICES = choices(DEFAULT_SETTINGS.warnBefore, [
+  [15, "15 points before"],
+  [7, "7 points before"],
+  [3, "3 points before"],
+  [0, "No early warning"],
+]);
+/** Also for a value that isn't among the choices, written in the file by hand. */
+export const titleIn = <T>(list: ReadonlyArray<Choice<T>>, value: T): string =>
+  list.find((choice) => choice.value === value)?.title.replace(" (default)", "") ?? String(value);
+
+/** A 5-hour limit always resets soon, so there is no wait to choose. */
+export const canBeFar = ({ kind }: Pick<KnownLimit, "kind">): boolean => !/^\d-hour/.test(kind);
+
+/** What a limit does, beside its name in a list, where there is little room. */
+export function summaryOf(limit: KnownLimit): string {
+  const { action, stopAt, maxWaitHours } = limit.settings;
+  if (action === "warn") return "only warns";
+  if (action === "end") return `ends requests at ${stopAt}%`;
+  if (!canBeFar(limit) || maxWaitHours === null) return `stops at ${stopAt}%, then goes on`;
+  return `stops at ${stopAt}%, waits up to ${maxWaitHours < 48 ? `${maxWaitHours}h` : `${Math.round(maxWaitHours / 24)}d`}`;
+}
+
+/** "Claude 24%, ChatGPT 3%". */
+export const usedOf = ({ used }: KnownLimit): string =>
+  used.length ? `${used.map(({ provider, percent }) => `${provider} ${percentOf(percent)}`).join(", ")} used` : "None of your plans has it now";

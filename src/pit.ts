@@ -1,14 +1,14 @@
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
-import { isOver, limitsFor, type Limit, type Limits } from "./limits.js";
+import { actionAt, limitsFor, type Limit, type Limits } from "./limits.js";
+import { changed, kindOf, MAIN_LIMITS, parentOf, readSettings, settingsOf, type Change } from "./settings.js";
 import {
   BY_HAND,
   DEFAULT_SETTINGS,
-  RULES,
-  WARN_BEFORE,
+  type Ending,
   type KnownLimit,
-  type Rule,
+  type LimitSettings,
   type Settings,
   type Status,
   type Stop,
@@ -28,6 +28,8 @@ const ASK_TIMEOUT_MS = 5_000;
 const GRACE_MS = 30_000;
 /** Failed questions in a row before saying that opencode-gauges is missing. */
 const PATIENCE = 3;
+/** How long a request that has to end is held, if OpenCode doesn't end it. */
+const ENDING_MS = 10_000;
 /** OpenCode reloads a plugin by closing it first. */
 const CLOSING_MS = 10_000;
 
@@ -44,30 +46,20 @@ export interface Request {
   /** The model's name and ID, to know which limits it uses up. */
   model: string;
   ask: Ask;
-  /** Says in the session that it waits. The returned function takes it back. */
-  announce?: (stop: Stop) => () => void;
+  /** Interrupts the session. */
+  end?: () => Promise<unknown>;
 }
 
-interface Waiter {
-  /** True lets the request go on, false drops it. */
-  leave: (goesOn: boolean) => void;
-  /** Says again why it waits, because that changed. */
-  renew: () => void;
-}
+/** True lets the request look for a stop again, false drops it. */
+type Leave = (goesOn: boolean) => void;
 
 interface Entry {
-  stop: Omit<Stop, "sessions" | "asked">;
+  stop: Omit<Stop, "sessions">;
   /** Absent in a stop asked for by hand. */
-  source?: { key: string; limitID: string; ask: Ask; /** Every limit that was used up, this one included. */ names: string[] };
+  source?: { key: string; limitID: string; kind: string; ask: Ask; /** Every limit that was used up, this one included. */ names: string[] };
   /** By session. */
-  waiting: Map<string, Waiter>;
+  waiting: Map<string, Leave>;
   isChecking: boolean;
-}
-
-export interface Question {
-  sessionID: string;
-  /** It shows what the user can do, and not only that there is nothing to do. */
-  hasOptions: boolean;
 }
 
 interface Saved {
@@ -82,17 +74,18 @@ export interface Shared {
   /** How many folders have the plugin open. */
   open: number;
   stops: Map<string, Entry>;
-  warnings: Map<string, Omit<Warning, "rule">>;
+  warnings: Map<string, Omit<Warning, "next" | "settings">>;
   /** The limits of each provider, by what signs in to it. */
-  seen: Map<string, Array<Omit<KnownLimit, "rule">>>;
+  seen: Map<string, Array<{ provider: string; label: string; percent: number }>>;
   listeners: Array<(status: Status) => void>;
   saved: Saved;
   failures: number;
   told: string;
   loading: Promise<void> | null;
   saving: Promise<void>;
-  /** The questions on screen, by their ID. */
-  questions: Map<string, Question>;
+  ended: Ending | null;
+  /** The sessions being interrupted, with what lets go of their request. */
+  ending: Map<string, () => void>;
 }
 
 export const createShared = (): Shared => ({
@@ -106,11 +99,12 @@ export const createShared = (): Shared => ({
   told: "",
   loading: null,
   saving: Promise.resolve(),
-  questions: new Map(),
+  ended: null,
+  ending: new Map(),
 });
 
 /** OpenCode loads the plugin again for each folder, so the only common place is the process. Count up when `Shared` changes. */
-const SHARED_KEY = Symbol.for("opencode-pitstop/5");
+const SHARED_KEY = Symbol.for("opencode-pitstop/6");
 const processWide = globalThis as { [SHARED_KEY]?: Shared };
 
 interface Options {
@@ -128,7 +122,7 @@ export function createPit({
   now = Date.now,
   closingMs = CLOSING_MS,
 }: Options = {}) {
-  const { stops, warnings, seen, listeners, questions } = shared;
+  const { stops, warnings, seen, listeners, ending } = shared;
   const loading = (shared.loading ??= load());
 
   /** Keeps the pit open until the returned function is called. When everyone has closed it, nobody is left waiting. */
@@ -146,91 +140,71 @@ export function createPit({
   async function gate(request: Request): Promise<void> {
     await loading;
     while (shared.open > 0) {
-      const entry = stops.get(BY_HAND) ?? (await findStop(request));
-      if (!entry || !(await waitAt(entry, request))) return;
+      const found = stops.get(BY_HAND) ?? (await findStop(request));
+      if (found === "end") return end(request);
+      if (!found || !(await waitAt(found, request))) return;
     }
   }
 
-  function waitAt(entry: Entry, { sessionID, announce }: Request): Promise<boolean> {
+  function waitAt(entry: Entry, { sessionID }: Request): Promise<boolean> {
     return new Promise((resolve) => {
       // A session has one request at a time, so an older one was interrupted.
-      entry.waiting.get(sessionID)?.leave(false);
-      let takeBack: (() => void) | undefined;
-      const waiter: Waiter = {
-        leave(goesOn) {
-          if (entry.waiting.get(sessionID) === waiter) entry.waiting.delete(sessionID);
-          takeBack?.();
-          resolve(goesOn);
-        },
-        renew() {
-          takeBack?.();
-          takeBack = announce?.(viewOf(entry));
-        },
+      entry.waiting.get(sessionID)?.(false);
+      const leave: Leave = (goesOn) => {
+        if (entry.waiting.get(sessionID) === leave) entry.waiting.delete(sessionID);
+        resolve(goesOn);
       };
-      entry.waiting.set(sessionID, waiter);
-      waiter.renew();
+      entry.waiting.set(sessionID, leave);
       tell();
     });
   }
 
-  function viewOf({ stop, waiting }: Entry): Stop {
-    const sessions = [...waiting.keys()];
-    const asked = new Set([...questions.values()].map((question) => question.sessionID));
-    return { ...stop, sessions, asked: sessions.filter((id) => asked.has(id)) };
-  }
-
-  /** Remembers a question, also for a copy of the plugin that didn't ask it. */
-  function addQuestion(id: string, question: Question): void {
-    questions.set(id, question);
+  /** Holds the request while OpenCode interrupts its session, so that it never leaves. */
+  async function end({ sessionID, end }: Request): Promise<void> {
     tell();
+    let timer: Timer | undefined;
+    await new Promise<void>((resolve) => {
+      ending.set(sessionID, resolve);
+      timer = setTimeout(resolve, ENDING_MS);
+      if (end) end().catch(() => resolve());
+      else resolve();
+    });
+    clearTimeout(timer);
+    ending.delete(sessionID);
   }
 
-  /** A question that was answered or closed, once. */
-  function takeQuestion(id: string): Question | undefined {
-    const question = questions.get(id);
-    questions.delete(id);
-    tell();
-    return question;
-  }
+  const viewOf = ({ stop, waiting }: Entry): Stop => ({ ...stop, sessions: [...waiting.keys()] });
 
-  /** The questions a session still has, which then belong to the caller. */
-  function takeQuestionsOf(sessionID: string): string[] {
-    const ids = [...questions].filter(([, question]) => question.sessionID === sessionID).map(([id]) => id);
-    ids.forEach(takeQuestion);
-    return ids;
-  }
-
-  /** Why a session waits, if it does. */
-  function stopOf(sessionID: string): Stop | undefined {
-    const entry = [...stops.values()].find(({ waiting }) => waiting.has(sessionID));
-    return entry && viewOf(entry);
-  }
-
-  /** The stop where a request has to wait. Limits that reset later come first. */
-  async function findStop({ key, model, ask }: Request): Promise<Entry | undefined> {
+  /** The stop where a request has to wait, or "end". Limits that reset later come first. */
+  async function findStop({ sessionID, key, model, ask }: Request): Promise<Entry | "end" | undefined> {
     const { settings } = shared.saved;
     if (!settings.isOn) return undefined;
     let known = await askSafely(ask, key, null);
-    const highest = Math.max(0, ...(known ? limitsFor(known.limits, model) : []).map((limit) => limit.percent));
-    if (!known || highest >= settings.stopAt - NEAR) known = await askSafely(ask, key, NEAR_AGE_MS);
+    const isNear = ({ label, percent }: Limit) => percent >= settingsOf(settings, kindOf(label)).stopAt - NEAR;
+    if (!known || limitsFor(known.limits, model).some(isNear)) known = await askSafely(ask, key, NEAR_AGE_MS);
     else void askSafely(ask, key, FAR_AGE_MS);
     if (!known) return undefined;
 
+    const { provider } = known;
     const limits = limitsFor(known.limits, model);
-    for (const limit of limits) warn(key, known.provider, limit);
+    for (const limit of limits) noteWarning(key, provider, limit);
     const over = limits
-      .filter((limit) => mustWait(nameOf(key, limit), limit) && !hasPass(nameOf(key, limit)))
+      .map((limit) => ({ ...limit, name: nameOf(key, limit), kind: kindOf(limit.label) }))
+      .map((limit) => ({ ...limit, action: hasPass(limit.name) ? null : actionOf(limit.kind, limit) }))
+      .filter(({ action }) => action !== null)
       .sort((left, right) => right.resetsAtMs! - left.resetsAtMs!);
-    const [last] = over;
+    const last = over.find(({ action }) => action === "end") ?? over[0];
     if (!last) return void tell();
-    const name = nameOf(key, last);
+    const { name, kind, label, percent, resetsAtMs } = last;
+    if (last.action === "end") {
+      shared.ended = { sessionID, provider, label, percent, resetsAtMs: resetsAtMs!, atMs: now() };
+      return "end";
+    }
     let entry = stops.get(name);
     if (!entry) {
-      const { label, percent, resetsAtMs } = last;
-      const limit = { provider: known.provider, label, percent };
       entry = {
-        stop: { key: name, limit, sinceMs: now(), untilMs: resetsAtMs },
-        source: { key, limitID: last.id, ask, names: over.map((limit) => nameOf(key, limit)) },
+        stop: { key: name, limit: { provider, label, percent }, sinceMs: now(), untilMs: resetsAtMs },
+        source: { key, limitID: last.id, kind, ask, names: over.map((limit) => limit.name) },
         waiting: new Map(),
         isChecking: false,
       };
@@ -247,14 +221,7 @@ export function createPit({
     try {
       const answer = await Promise.race([ask(key, maxAgeMs), late]);
       shared.failures = 0;
-      if (answer) {
-        const { provider, limits } = answer;
-        const known = limits.map((limit) => {
-          const { label, percent, resetsAtMs } = limit;
-          return { name: nameOf(key, limit), provider, label, percent, resetsAtMs };
-        });
-        seen.set(key, known);
-      }
+      if (answer) seen.set(key, answer.limits.map(({ label, percent }) => ({ provider: answer.provider, label, percent })));
       return answer;
     } catch {
       shared.failures++;
@@ -264,18 +231,28 @@ export function createPit({
     }
   }
 
-  function warn(key: string, provider: string, limit: Limit): void {
+  function noteWarning(key: string, provider: string, limit: Limit): void {
     const name = nameOf(key, limit);
     const { label, percent, resetsAtMs } = limit;
+    warnings.set(name, { name, kind: kindOf(label), provider, label, percent, resetsAtMs });
+    if (!isWorthy(name)) warnings.delete(name);
+  }
+
+  /** Whether a limit is close enough to its end to warn about it. */
+  function isWorthy(name: string): boolean {
+    const { isOn, warnBefore } = shared.saved.settings;
+    const { kind, percent, resetsAtMs } = warnings.get(name)!;
     const isOld = resetsAtMs !== null && resetsAtMs <= now();
-    if (percent < shared.saved.settings.stopAt - WARN_BEFORE || isOld || hasPass(name)) return void warnings.delete(name);
-    warnings.set(name, { name, provider, label, percent, resetsAtMs, isStopping: mustWait(name, { ...limit, percent: 100 }) });
+    if (!isOn || isOld || hasPass(name) || percent < limitSettings(kind).stopAt - warnBefore) return false;
+    // Without an early warning, a stop speaks for itself.
+    return warnBefore > 0 || nextOf(kind, resetsAtMs) === null;
   }
 
   const nameOf = (key: string, limit: Limit) => `${key}/${limit.id}`;
-  const ruleOf = (name: string): Rule => shared.saved.settings.rules[name] ?? "soon";
-  const mustWait = (name: string, limit: Pick<Limit, "percent" | "resetsAtMs">) =>
-    isOver(limit, ruleOf(name), shared.saved.settings.stopAt, now());
+  const limitSettings = (kind: string): LimitSettings => settingsOf(shared.saved.settings, kind);
+  const actionOf = (kind: string, limit: Pick<Limit, "percent" | "resetsAtMs">) => actionAt(limit, limitSettings(kind), now());
+  /** What will happen when the limit gets there. */
+  const nextOf = (kind: string, resetsAtMs: number | null) => actionOf(kind, { percent: 100, resetsAtMs });
 
   /** Learns a provider's limits from what opencode-gauges already knows, to choose their rules. */
   async function look(key: string, ask: Ask): Promise<void> {
@@ -305,17 +282,16 @@ export function createPit({
     if (stops.get(name) !== entry) return;
     const limit = known?.limits.find(({ id }) => id === source.limitID);
     // Used up again already, from another computer for example.
-    if (limit && mustWait(name, limit)) {
+    if (limit && actionOf(source.kind, limit) === "wait") {
       stop.untilMs = limit.resetsAtMs;
       stop.limit.percent = limit.percent;
-      for (const waiter of entry.waiting.values()) waiter.renew();
     } else release(name);
   }
 
   function release(name: string): void {
     const entry = stops.get(name);
     stops.delete(name);
-    for (const waiter of [...(entry?.waiting.values() ?? [])]) waiter.leave(true);
+    for (const leave of [...(entry?.waiting.values() ?? [])]) leave(true);
   }
 
   /** Stops everything at the next request, until the user says to go on. */
@@ -348,29 +324,27 @@ export function createPit({
     await saving;
   }
 
-  /** The given rules are added to the others. */
-  async function change({ rules, ...changes }: Partial<Settings>): Promise<void> {
+  async function change(asked: Change): Promise<void> {
     await loading;
-    const known = shared.saved.settings;
-    const settings = readSettings({ ...known, ...changes, rules: { ...known.rules, ...rules } });
-    const saving = save({ ...shared.saved, settings });
-    for (const [name, { stop }] of stops) {
-      if (!stop.limit || stop.untilMs === null) continue;
+    const saving = save({ ...shared.saved, settings: changed(shared.saved.settings, asked) });
+    for (const [name, { stop, source }] of stops) {
+      if (!source || !stop.limit || stop.untilMs === null) continue;
       // One that is just resetting is up to `tick`.
       const limit = { percent: stop.limit.percent, resetsAtMs: Math.max(stop.untilMs, now() + 1) };
-      if (!settings.isOn || !mustWait(name, limit)) release(name);
+      if (!shared.saved.settings.isOn || actionOf(source.kind, limit) !== "wait") release(name);
     }
-    for (const [name, warning] of warnings) {
-      if (!settings.isOn || warning.percent < settings.stopAt - WARN_BEFORE) warnings.delete(name);
-      else warning.isStopping = mustWait(name, { ...warning, percent: 100 });
-    }
+    for (const name of [...warnings.keys()]) if (!isWorthy(name)) warnings.delete(name);
     tell();
     await saving;
   }
 
   /** A session was interrupted or deleted, so its request is gone. */
   function forget(sessionID: string): void {
-    for (const { waiting } of stops.values()) waiting.get(sessionID)?.leave(false);
+    ending.get(sessionID)?.();
+    for (const { waiting } of stops.values()) waiting.get(sessionID)?.(false);
+    tell();
+    // Nobody waits here any more. A stop by hand stays, for the next requests.
+    for (const [name, { source, waiting }] of stops) if (source && waiting.size === 0) stops.delete(name);
     tell();
   }
 
@@ -378,10 +352,29 @@ export function createPit({
     return {
       settings: shared.saved.settings,
       stops: [...stops.values()].map(viewOf),
-      warnings: [...warnings.values()].filter(({ name }) => !stops.has(name)).map((warning) => ({ ...warning, rule: ruleOf(warning.name) })),
-      limits: [...seen.values()].flat().map((limit) => ({ ...limit, rule: ruleOf(limit.name) })),
+      warnings: [...warnings.values()]
+        .filter(({ name }) => !stops.has(name))
+        .map((warning) => ({ ...warning, next: nextOf(warning.kind, warning.resetsAtMs), settings: limitSettings(warning.kind) })),
+      limits: knownLimits(),
+      ended: shared.ended,
       isBlind: shared.saved.settings.isOn && shared.failures >= PATIENCE,
     };
+  }
+
+  function knownLimits(): KnownLimit[] {
+    const kinds = new Map<string, Pick<KnownLimit, "label" | "used">>(MAIN_LIMITS.map(({ kind, label }) => [kind, { label, used: [] }]));
+    for (const { provider, label, percent } of [...seen.values()].flat()) {
+      const kind = kindOf(label);
+      if (!kinds.has(kind)) kinds.set(kind, { label, used: [] });
+      kinds.get(kind)!.used.push({ provider, percent });
+    }
+    const { limits } = shared.saved.settings;
+    return [...kinds].map(([kind, known]) => ({
+      kind,
+      ...known,
+      settings: limitSettings(kind),
+      follows: limits[kind] ? null : parentOf(kind),
+    }));
   }
 
   /** Tells the last listener: each one reaches every window. */
@@ -430,19 +423,7 @@ export function createPit({
     await rename(partial, path);
   }
 
-  return { open, gate, look, stop, goOn, change, forget, tick, status, listen, addQuestion, takeQuestion, takeQuestionsOf, stopOf, ready: loading };
+  return { open, gate, look, stop, goOn, change, forget, tick, status, listen, ready: loading };
 }
 
 export type Pit = ReturnType<typeof createPit>;
-
-/** Fills in what is missing or makes no sense. */
-export function readSettings(value: Partial<Settings> | undefined): Settings {
-  const within = (number: unknown, least: number, most: number, fallback: number) =>
-    typeof number === "number" && number >= least && number <= most ? number : fallback;
-  return {
-    isOn: value?.isOn !== false,
-    stopAt: within(value?.stopAt, 1, 100, DEFAULT_SETTINGS.stopAt),
-    // "soon" is what a limit does without a rule.
-    rules: Object.fromEntries(Object.entries(value?.rules ?? {}).filter(([, rule]) => rule !== "soon" && RULES.includes(rule))),
-  };
-}

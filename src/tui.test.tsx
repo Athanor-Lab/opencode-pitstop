@@ -1,8 +1,9 @@
 /** @jsxImportSource @opentui/solid */
 import { RGBA } from "@opentui/core";
 import { testRender, type JSX } from "@opentui/solid";
+import { createRoot, createSignal, Show } from "solid-js";
 import { afterEach, expect, mock, test } from "bun:test";
-import { CHANGED_EVENT, DEFAULT_SETTINGS, type KnownLimit, type Status } from "./types.js";
+import { CHANGED_EVENT, DEFAULT_LIMIT, DEFAULT_SETTINGS, type KnownLimit, type Status } from "./types.js";
 
 let current: unknown;
 mock.module("@opencode/plugin/tui", () => ({ usePlugin: () => current, Plugin: { define: (plugin: unknown) => plugin } }));
@@ -15,10 +16,11 @@ const THEME = {
 };
 const NOW = Date.now();
 const LIMITS: KnownLimit[] = [
-  { name: "claude-agent/five", provider: "Claude", label: "5-hour limit", percent: 12, resetsAtMs: 0, rule: "soon" },
-  { name: "claude-agent/fable", provider: "Claude", label: "Weekly \u00b7 Fable", percent: 0, resetsAtMs: 0, rule: "never" },
+  { kind: "5-hour", label: "5-hour limit", used: [], settings: DEFAULT_LIMIT, follows: null },
+  { kind: "weekly", label: "Weekly \u00b7 all models", used: [{ provider: "Claude", percent: 24 }], settings: DEFAULT_LIMIT, follows: null },
+  { kind: "weekly/fable", label: "Weekly \u00b7 Fable", used: [{ provider: "Claude", percent: 0 }], settings: DEFAULT_LIMIT, follows: "weekly" },
 ];
-const calm: Status = { settings: DEFAULT_SETTINGS, stops: [], warnings: [], limits: LIMITS, isBlind: false };
+const calm: Status = { settings: DEFAULT_SETTINGS, stops: [], warnings: [], limits: LIMITS, ended: null, isBlind: false };
 const stopped: Status = {
   ...calm,
   stops: [
@@ -26,9 +28,8 @@ const stopped: Status = {
       key: "claude-agent/five",
       limit: { provider: "Claude", label: "5-hour limit", percent: 98 },
       sinceMs: NOW,
-      untilMs: NOW + 7_800_000,
+      untilMs: NOW + 7_830_000,
       sessions: ["child"],
-      asked: [],
     },
   ],
 };
@@ -36,18 +37,19 @@ const stopped: Status = {
 const cleanups: Array<() => void> = [];
 afterEach(() => cleanups.splice(0).forEach((clean) => clean()));
 
+type Render = (input: { sessionID: string }) => JSX.Element;
+
 /** OpenCode as the plugin sees it, with a server part that answers what the test says. */
 async function start(first: Status | Error = calm) {
-  const world = { status: first, asked: [] as unknown[], choices: [] as unknown[], dialogs: [] as Array<{ title: string; current?: unknown; options: Array<{ title: string; description?: string }> }> };
+  const world = { status: first, asked: [] as unknown[] };
   const toasts: Array<{ title?: string; message: string }> = [];
   const notified: string[] = [];
   const commands: Array<{ slash: { name: string }; run: () => unknown }> = [];
   let listener: (event: unknown) => void = () => {};
-  let slot: (input: { sessionID: string }) => JSX.Element = () => null;
+  const [slots, setSlots] = createSignal<Record<string, Render>>({});
   const answer = (name: string) => async (input: object) => {
     world.asked.push(Object.keys(input).length ? [name, input] : name);
     if (world.status instanceof Error) throw world.status;
-    if (name === "change") world.status = { ...world.status, settings: { ...world.status.settings, ...input } };
     return world.status;
   };
   current = {
@@ -61,14 +63,27 @@ async function start(first: Status | Error = calm) {
     ui: {
       router: { current: () => ({ type: "session", sessionID: "main" }) },
       toast: { show: (toast: (typeof toasts)[number]) => toasts.push(toast) },
-      dialog: { select: async (dialog: (typeof world.dialogs)[number]) => (world.dialogs.push(dialog), world.choices.shift()) },
-      slot: ({ render }: { render: typeof slot }) => (slot = render),
+      dialog: { select: async () => undefined },
+      slot: ({ append, replace, render }: { append?: string; replace?: string; render: Render }) => {
+        const name = append ?? replace!;
+        setSlots((all) => ({ ...all, [name]: render }));
+        return () => setSlots(({ [name]: _, ...others }) => others);
+      },
     },
     keymap: { layer: (layer: () => { commands: typeof commands }) => commands.push(...layer().commands) },
   };
-  cleanups.push(plugin.setup(current));
+  cleanups.push(createRoot((dispose) => (plugin.setup(current), dispose)));
   await Bun.sleep(5);
-  const screen = await testRender(() => <box width={130}>{slot({ sessionID: "main" })}</box>, { width: 130, height: 6, consoleMode: "disabled" });
+  const at = (name: string) => <Show when={slots()[name]}>{(render) => render()({ sessionID: "main" })}</Show>;
+  const screen = await testRender(
+    () => (
+      <box width={130} flexDirection="column">
+        {at("session.composer.top")}
+        {at("prompt.footer.status")}
+      </box>
+    ),
+    { width: 130, height: 6, consoleMode: "disabled" },
+  );
   cleanups.push(() => screen.renderer.destroy());
   const text = async () => {
     await Bun.sleep(5);
@@ -86,22 +101,27 @@ test("nothing shows while the agents work", async () => {
   expect(toasts).toEqual([]);
 });
 
-test("a stop shows its line and tells it, and a click lets them go", async () => {
+test("a stop shows its line, tells it and stands still, and a click lets them go", async () => {
   const { text, emit, toasts, notified, screen, world } = await start();
   emit(stopped);
-  expect(await text()).toMatch(/^PIT STOP  ?Claude's 5-hour limit is at 98% \u00b7 goes on at .+, in 2h 10m \u00b7 1 agent waits +go on now$/);
-  expect(toasts).toEqual([]);
+  const [line, footer] = (await text()).split("  \u2016 ");
+  expect(line).toMatch(/^PIT STOP  ?Claude's 5-hour limit is at 98% \u00b7 goes on at .+, in 2h 10m \u00b7 1 agent waits +go on now$/);
+  // In place of OpenCode's animation.
+  expect(footer).toMatch(/^stopped until .+ esc interrupt$/);
+  expect(toasts.map(({ title }) => title)).toEqual(["Pit stop"]);
   await screen.mockMouse.click(50, 0);
   expect(world.asked.at(-1)).toBe("goOn");
   emit(calm);
   expect(await text()).toBe("");
-  expect(notified).toEqual(["Pit stop over"]);
+  expect(notified).toEqual(["Pit stop", "Pit stop over"]);
 });
 
-test("the line leaves the word to the question in the chat", async () => {
+test("OpenCode's animation stays while only sessions elsewhere wait", async () => {
   const { text, emit } = await start();
-  emit({ ...stopped, stops: [{ ...stopped.stops[0]!, asked: ["child"] }] });
-  expect(await text()).toBe("");
+  emit({ ...stopped, stops: [{ ...stopped.stops[0]!, sessions: ["other"] }] });
+  const shown = await text();
+  expect(shown).toContain("PIT STOP");
+  expect(shown).not.toContain("interrupt");
 });
 
 test("/pitstop stops, and then lets them go on", async () => {
@@ -111,34 +131,6 @@ test("/pitstop stops, and then lets them go on", async () => {
   emit(stopped);
   await run("pitstop");
   expect(world.asked.at(-1)).toBe("goOn");
-});
-
-test("/pitstop-settings changes when to stop, and then the rule of each limit until Esc", async () => {
-  const { run, world } = await start();
-  world.choices = [90, "claude-agent/fable", "always", "claude-agent/five", undefined, undefined];
-  await run("pitstop-settings");
-  expect(world.asked.filter((asked) => typeof asked !== "string")).toEqual([
-    ["change", { isOn: true, stopAt: 90 }],
-    ["change", { rules: { "claude-agent/fable": "always" } }],
-  ]);
-  expect(world.dialogs[1]!.options).toEqual([
-    { value: "claude-agent/five", title: "Claude's 5-hour limit", description: "stops within 24h" },
-    { value: "claude-agent/fable", title: "Claude's weekly limit for Fable", description: "only warns" },
-  ] as never);
-  expect(world.dialogs[2]).toMatchObject({ title: "When Claude's weekly limit for Fable is almost used up", current: "never" });
-  // Without a choice the list comes back, and only its Esc closes it.
-  expect(world.dialogs).toHaveLength(6);
-});
-
-test("/pitstop-settings asks nothing about limits when it's off, and Esc changes nothing", async () => {
-  const { run, world } = await start();
-  world.choices = [0];
-  await run("pitstop-settings");
-  expect(world.asked.at(-1)).toEqual(["change", { isOn: false }]);
-  expect(world.dialogs).toHaveLength(1);
-  world.choices = [undefined];
-  await run("pitstop-settings");
-  expect(world.asked.at(-1)).toBe("status");
 });
 
 test("says when the server part isn't there", async () => {

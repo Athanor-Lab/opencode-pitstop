@@ -5,69 +5,91 @@ export const RPC_ID = "opencode-pitstop";
 export const CHANGED_EVENT = `rpc.${RPC_ID}.changed`;
 
 /**
- * What happens when a limit is almost used up: the agents stop if it resets soon, they always
- * stop, or they never do and there is only a warning.
+ * What happens to a request when a limit is almost used up: it waits for the reset and goes on
+ * by itself, it ends, or it goes ahead with only a warning.
  */
-export type Rule = "soon" | "always" | "never";
-export const RULES: readonly Rule[] = ["soon", "always", "never"];
+export type Action = "wait" | "end" | "warn";
+export const ACTIONS: readonly Action[] = ["wait", "end", "warn"];
 
-/** Without a choice, nobody waits longer than this for a reset. */
-export const SOON_HOURS = 24;
+/** What the user decides about a limit, before it runs out. */
+export interface LimitSettings {
+  action: Action;
+  /** The percentage where it happens. */
+  stopAt: number;
+  /** A reset further away than this isn't waited for. Null waits as long as it takes. */
+  maxWaitHours: number | null;
+}
+export const DEFAULT_LIMIT: LimitSettings = { action: "wait", stopAt: 97, maxWaitHours: 24 };
 
 export interface Settings {
-  /** Stops by itself before a limit. A stop asked for by hand works also when this is off. */
+  /** Looks at the limits. A stop asked for by hand works also when this is off. */
   isOn: boolean;
-  /** The percentage of a limit where it stops. */
-  stopAt: number;
-  /** The rules that the user chose, by the limit's name. The others are "soon". */
-  rules: Record<string, Rule>;
+  /** The warning comes this many points before. 0 leaves out the one about a stop. */
+  warnBefore: number;
+  /** Only what the user changed, by the limit's kind: "5-hour", "weekly", "weekly/fable". */
+  limits: Record<string, Partial<LimitSettings>>;
 }
-
-export const DEFAULT_SETTINGS: Settings = { isOn: true, stopAt: 97, rules: {} };
-
-/** The warning comes this many points before the stop. */
-export const WARN_BEFORE = 7;
+export const DEFAULT_SETTINGS: Settings = { isOn: true, warnBefore: 7, limits: {} };
 
 /** The stop asked for by hand. The others are named after what signs in to their provider. */
 export const BY_HAND = "by-hand";
+
+/** A provider's limit, as the user knows it. */
+export interface LimitName {
+  provider: string;
+  label: string;
+}
 
 /** Why requests wait, and until when. */
 export interface Stop {
   key: string;
   /** The limit that is almost used up. Null when the stop was asked for by hand. */
-  limit: { provider: string; label: string; percent: number } | null;
+  limit: (LimitName & { percent: number }) | null;
   sinceMs: number;
   /** When they go on by themselves. Null means never. */
   untilMs: number | null;
   /** The sessions that wait, subagents included. */
   sessions: string[];
-  /** The ones where a question on screen already says so. */
-  asked: string[];
 }
 
-/** A limit that one of the user's providers has. */
+/** A kind of limit, with its settings. */
 export interface KnownLimit {
-  /** Also names its rule. */
-  name: string;
-  provider: string;
+  kind: string;
   label: string;
-  percent: number;
-  resetsAtMs: number | null;
-  rule: Rule;
+  /** How much of it each provider says is used. Empty when no plan of the user has it now. */
+  used: Array<{ provider: string; percent: number }>;
+  settings: LimitSettings;
+  /** It follows a wider limit, as "Weekly · Fable" follows the weekly one. Null when it has settings of its own. */
+  follows: string | null;
 }
 
 /** A limit that is running out. */
-export interface Warning extends KnownLimit {
-  /** Whether the plugin is going to stop at this limit. */
-  isStopping: boolean;
+export interface Warning extends LimitName {
+  name: string;
+  kind: string;
+  percent: number;
+  resetsAtMs: number | null;
+  /** What is going to happen at `stopAt`. Null when nothing is. */
+  next: "wait" | "end" | null;
+  settings: LimitSettings;
+}
+
+/** A request that ended because of a limit. */
+export interface Ending extends LimitName {
+  sessionID: string;
+  percent: number;
+  resetsAtMs: number;
+  atMs: number;
 }
 
 export interface Status {
   settings: Settings;
   stops: Stop[];
   warnings: Warning[];
-  /** Every limit seen so far, to choose its rule. */
+  /** The 5-hour and the weekly limit, and every other one seen so far. */
   limits: KnownLimit[];
+  /** The last request that ended. */
+  ended: Ending | null;
   /** opencode-gauges isn't there, so nobody tells the limits. */
   isBlind: boolean;
 }
