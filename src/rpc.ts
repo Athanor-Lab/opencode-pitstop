@@ -53,9 +53,10 @@ export const PitStop = Rpc.define({
   events: { changed: { schema: STATUS } },
 });
 
+export const GAUGES_ID = "opencode-gauges";
 /** The part of opencode-gauges that is used here. */
 export const Gauges = Rpc.define({
-  id: "opencode-gauges",
+  id: GAUGES_ID,
   methods: {
     limits: {
       input: {

@@ -2,7 +2,7 @@ import { Plugin } from "@opencode/plugin";
 import { createAsk, type Answer } from "./ask.js";
 import { createPit, type Request } from "./pit.js";
 import { isRefusal, resetOf } from "./refusal.js";
-import { Gauges, PitStop } from "./rpc.js";
+import { Gauges, GAUGES_ID, PitStop } from "./rpc.js";
 import type { Change } from "./settings.js";
 import { RPC_ID } from "./types.js";
 
@@ -21,9 +21,14 @@ export default Plugin.define({
     const close = pit.open();
     const listening = new AbortController();
     const gauges = context.rpc(Gauges);
-    const ask = createAsk(
-      (id, maxAgeMs) => gauges.limits({ id, maxAgeMs }),
-      async () => {
+    const ask = createAsk({
+      gauges: (id, maxAgeMs) => gauges.limits({ id, maxAgeMs }),
+      hasGauges: async () => {
+        const ids = (await context.plugin.list()).data.map(({ id }) => String(id));
+        // OpenCode fills the list when every plugin has started, this one included.
+        return ids.includes(RPC_ID) ? ids.includes(GAUGES_ID) : null;
+      },
+      loadReader: async () => {
         const { createLimitsReader } = (await import(READER)) as { createLimitsReader: (plugin: object) => Answer };
         const { connection } = context.integration;
         // Only what it needs to ask a provider, and not the sessions.
@@ -36,7 +41,7 @@ export default Plugin.define({
           },
         });
       },
-    );
+    });
     const status = () => ({ ...pit.status() });
 
     const { events } = await context.rpc.register(PitStop, {
