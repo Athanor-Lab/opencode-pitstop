@@ -3,8 +3,9 @@
  * in the settings. `bun run build:gui` bundles it into `gui/init.js`.
  */
 import { createTeller } from "../news.js";
-import { CHANGED_EVENT, RPC_ID, type Settings, type Status } from "../types.js";
-import { choiceOf, lineOf, nameOfLimit, RULE_CHOICES, settingsFor, STOP_CHOICES } from "../words.js";
+import { parentOf, type Change } from "../settings.js";
+import { CHANGED_EVENT, RPC_ID, type Action, type KnownLimit, type LimitSettings, type Status } from "../types.js";
+import { ACTION_CHOICES, canBeFar, lineOf, STOP_CHOICES, titleIn, titleOf, usedOf, WAIT_CHOICES, WARN_CHOICES, type Choice } from "../words.js";
 import type { Task, Ui, UiNode, WindowContext } from "./host.js";
 
 const TICK_S = 5;
@@ -45,7 +46,7 @@ module.exports = plugin.defineWindow((ctx) => {
     // The server part starts a little after the window.
     else if (method !== "status") toast.Show({ title: "Pit stop isn't running", description: "Add opencode-pitstop to opencode.jsonc" });
   }
-  const change = (settings: Partial<Settings>) => void ask("change", settings);
+  const change = (asked: Change) => void ask("change", asked);
 
   function lineAbove(text: string, isStop: boolean): UiNode {
     return ui.row(
@@ -75,49 +76,76 @@ module.exports = plugin.defineWindow((ctx) => {
     run: () => void ask(status?.stops.length ? "goOn" : "stop"),
   });
 
-  const choice = <T extends string | number>(
-    id: string,
-    title: string,
-    description: string,
-    value: T,
-    options: ReadonlyArray<{ value: T; title: string }>,
-    choose: (value: T) => void,
-  ) =>
-    ui.settingsRow(
-      { id, title, description },
-      ui.select({
-        label: title,
-        value: String(value),
-        options: options.map((option) => ({ value: String(option.value), label: option.title })),
-        onChange: (event: { value?: string }) => {
-          const chosen = options.find((option) => String(option.value) === event.value);
-          if (chosen) choose(chosen.value);
-        },
-      }),
+  function select<T>(label: string, value: T, options: ReadonlyArray<Choice<T>>, choose: (value: T) => void): UiNode {
+    // A value written in the file by hand.
+    const known = options.some((option) => option.value === value) ? options : [...options, { value, title: titleIn(options, value) }];
+    return ui.select({
+      label,
+      value: String(value),
+      options: known.map((option) => ({ value: String(option.value), label: option.title })),
+      onChange: (event: { value?: string }) => {
+        const chosen = known.find((option) => String(option.value) === event.value);
+        if (chosen) choose(chosen.value);
+      },
+    });
+  }
+
+  /** One row for each limit: what happens, where, and how long to wait. */
+  function limitRow(limit: KnownLimit): UiNode {
+    const { kind, follows, settings } = limit;
+    const { action, stopAt, maxWaitHours } = settings;
+    const title = titleOf(limit);
+    const set = (own: Partial<LimitSettings> | null) => change({ limits: { [kind]: own } });
+    const parent = parentOf(kind);
+    const actions: Array<Choice<Action | "follow">> = [
+      ...(parent ? [{ value: "follow" as const, title: `The same as the ${parent} limit` }] : []),
+      ...ACTION_CHOICES,
+    ];
+    return ui.settingsRow(
+      { id: kind, title, description: usedOf(limit) },
+      ui.col({ gap: 6, align: "end" }, [
+        select(`${title}: what happens`, follows ? "follow" : action, actions, (value) => set(value === "follow" ? null : { action: value })),
+        ...(follows
+          ? []
+          : [
+              ui.row({ gap: 6 }, [
+                select(`${title}: where`, stopAt, STOP_CHOICES, (value) => set({ stopAt: value })),
+                ...(action === "wait" && canBeFar(limit)
+                  ? [select(`${title}: how long to wait`, maxWaitHours, WAIT_CHOICES, (value) => set({ maxWaitHours: value }))]
+                  : []),
+              ]),
+            ]),
+      ]),
     );
+  }
+
+  const ON_CHOICES: Array<Choice<boolean>> = [
+    { value: true, title: "On" },
+    { value: false, title: "Off" },
+  ];
   ctx.AddSettingsPage({
     id: "pitstop",
     title: GROUP,
-    description: "Stops the agents just before your plan's limit runs out, and lets them go on when it resets",
+    description: "What happens when a limit of your plan is almost used up. Nothing is asked when it comes to that.",
     icon: "clock",
     render: (view) =>
       view.Memo("settings", String(changed.Version()), () => {
         if (!status) return ui.text("Pit stop isn't running: add opencode-pitstop to opencode.jsonc", { size: 13, color: "text-weak" });
         const { settings, limits } = status;
         return ui.col({ w: "full" }, [
-          choice(
-            "stop-at",
-            "When your work stops",
-            "It finishes the current step first. You can also stop it yourself from the command palette.",
-            choiceOf(settings),
-            STOP_CHOICES,
-            (value) => change(settingsFor(value)),
+          ui.settingsRow(
+            { id: "on", title: "Pit stop", description: "When it's off, your work stops only if you do it yourself, from the command palette" },
+            select("Pit stop", settings.isOn, ON_CHOICES, (isOn) => change({ isOn })),
           ),
-          ...(settings.isOn ? limits : []).map((limit) =>
-            choice(limit.name, nameOfLimit(limit), `${Math.round(limit.percent)}% used`, limit.rule, RULE_CHOICES, (rule) =>
-              change({ rules: { [limit.name]: rule } }),
-            ),
-          ),
+          ...(settings.isOn
+            ? [
+                ...limits.map(limitRow),
+                ui.settingsRow(
+                  { id: "warn", title: "Warn me", description: "Before a limit gets there" },
+                  select("Warn me", settings.warnBefore, WARN_CHOICES, (warnBefore) => change({ warnBefore })),
+                ),
+              ]
+            : []),
         ]);
       }),
   });

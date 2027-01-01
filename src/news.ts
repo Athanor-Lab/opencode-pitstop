@@ -1,5 +1,5 @@
 import type { Status } from "./types.js";
-import { warningOf } from "./words.js";
+import { endingOf, stopNewsOf, stopOn, warningOf } from "./words.js";
 
 export interface News {
   title: string;
@@ -8,27 +8,40 @@ export interface News {
   isForAway: boolean;
 }
 
-/**
- * Tells what changed since the last status, once: a limit that runs out, and the end of a stop.
- * The stop itself is a question, and OpenCode already tells those.
- */
+/** Tells what changed since the last status, once: a limit that runs out, a stop and its end, a request that ended. */
 export function createTeller() {
   /** Warnings already told, with the reset they were about. */
   const told = new Map<string, number | null>();
   let wasWaiting = false;
+  /** The reset that the last told stop waits for. */
+  let toldStop = "";
+  /** Null until the first status: what ended before the window opened is old news. */
+  let toldEndingMs: number | null = null;
 
-  /** With `shown`, only the end of a stop that held one of those sessions is told. */
+  /** With `shown`, only what happens to one of those sessions is told. */
   function read(status: Status, nowMs: number, shown?: readonly string[]): News[] {
     const news: News[] = [];
     for (const warning of status.warnings) {
       const { name } = warning;
       if (told.has(name) && told.get(name) === warning.resetsAtMs) continue;
       told.set(name, warning.resetsAtMs);
-      news.push({ title: "Pit stop ahead", message: warningOf(warning, status.settings, nowMs), isForAway: false });
+      news.push({ title: "Pit stop ahead", message: warningOf(warning, nowMs), isForAway: false });
     }
-    if (wasWaiting && status.stops.length === 0) news.push({ title: "Pit stop over", message: "The agents go on", isForAway: true });
-    const isWaiting = status.stops.some(({ sessions }) => sessions.some((id) => !shown || shown.includes(id)));
-    wasWaiting = isWaiting || (wasWaiting && status.stops.length > 0);
+    const { ended, stops } = status;
+    const isShown = (sessionID: string) => !shown || shown.includes(sessionID);
+    const endedMs = ended?.atMs ?? 0;
+    if (ended && toldEndingMs !== null && endedMs > toldEndingMs && isShown(ended.sessionID))
+      news.push({ title: "Request ended", message: endingOf(ended, nowMs), isForAway: true });
+    toldEndingMs = endedMs;
+
+    const stop = shown ? stopOn(status, shown) : stops.find(({ sessions }) => sessions.length > 0);
+    const message = stop && stopNewsOf(stop, nowMs);
+    const name = stop ? `${stop.key} ${stop.untilMs}` : "";
+    if (message && name !== toldStop) news.push({ title: "Pit stop", message, isForAway: true });
+    if (stop) toldStop = name;
+    if (wasWaiting && stops.length === 0) news.push({ title: "Pit stop over", message: "The agents go on", isForAway: true });
+    // An interrupted request leaves its stop empty, and doesn't go on.
+    wasWaiting = stop !== undefined;
     return news;
   }
 

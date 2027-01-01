@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { buildGui, OUTPUT } from "../../scripts/build-gui.js";
-import { CHANGED_EVENT, DEFAULT_SETTINGS, type KnownLimit, type Status } from "../types.js";
+import { CHANGED_EVENT, DEFAULT_LIMIT, DEFAULT_SETTINGS, type KnownLimit, type Status } from "../types.js";
 
 const ROOT = join(import.meta.dir, "..", "..");
 type Node = { type: string; props: Record<string, any>; children: Node[] };
@@ -64,13 +64,14 @@ async function start(first: Status | null) {
 
 const all = (node: Node): Node[] => [node, ...node.children.filter(Boolean).flatMap(all)];
 const LIMITS: KnownLimit[] = [
-  { name: "claude-agent/five", provider: "Claude", label: "5-hour limit", percent: 12, resetsAtMs: 0, rule: "soon" },
-  { name: "claude-agent/fable", provider: "Claude", label: "Weekly \u00b7 Fable", percent: 0, resetsAtMs: 0, rule: "never" },
+  { kind: "5-hour", label: "5-hour limit", used: [], settings: DEFAULT_LIMIT, follows: null },
+  { kind: "weekly", label: "Weekly \u00b7 all models", used: [{ provider: "Claude", percent: 24 }], settings: DEFAULT_LIMIT, follows: null },
+  { kind: "weekly/fable", label: "Weekly \u00b7 Fable", used: [{ provider: "Claude", percent: 0 }], settings: DEFAULT_LIMIT, follows: "weekly" },
 ];
-const calm: Status = { settings: DEFAULT_SETTINGS, stops: [], warnings: [], limits: LIMITS, isBlind: false };
+const calm: Status = { settings: DEFAULT_SETTINGS, stops: [], warnings: [], limits: LIMITS, ended: null, isBlind: false };
 const stopped: Status = {
   ...calm,
-  stops: [{ key: "x", limit: { provider: "Claude", label: "5-hour limit", percent: 98 }, sinceMs: 0, untilMs: Date.now() + 7_800_000, sessions: ["main"], asked: [] }],
+  stops: [{ key: "x", limit: { provider: "Claude", label: "5-hour limit", percent: 98 }, sinceMs: 0, untilMs: Date.now() + 7_830_000, sessions: ["main"] }],
 };
 
 test("the bundle is up to date: run `bun run build:gui` after changing src", async () => {
@@ -89,13 +90,12 @@ test("the line is above the message box only during a stop, with a button to go 
   app.emit(stopped);
   const nodes = all(app.line());
   expect(nodes.find(({ type }) => type === "text")!.props["text"]).toStartWith("Claude's 5-hour limit is at 98%");
-  expect([app.toasts, app.notified]).toEqual([[], []]);
+  expect([app.toasts, app.notified]).toEqual([["Pit stop"], ["Pit stop"]]);
   nodes.find(({ type }) => type === "button")!.props["onPress"]();
   expect(app.world.asked.at(-1)).toBe("goOn");
-  app.emit({ ...stopped, stops: [{ ...stopped.stops[0]!, asked: ["main"] }] });
-  expect(all(app.line())).toHaveLength(1);
   app.emit(calm);
-  expect(app.notified).toEqual(["Pit stop over"]);
+  expect(all(app.line())).toHaveLength(1);
+  expect(app.notified).toEqual(["Pit stop", "Pit stop over"]);
 });
 
 test("the command stops, and then lets them go on", async () => {
@@ -107,21 +107,42 @@ test("the command stops, and then lets them go on", async () => {
   expect(app.world.asked.at(-1)).toBe("goOn");
 });
 
-test("the settings page changes when to stop, and the rule of each limit", async () => {
+test("the settings page has everything about each limit", async () => {
   const app = await start(calm);
-  const rows = () => all(app.page());
-  const selects = rows().filter(({ type }) => type === "select");
-  expect(selects.map(({ props }) => [props["label"], props["value"]])).toEqual([
-    ["When your work stops", "97"],
-    ["Claude's 5-hour limit", "soon"],
-    ["Claude's weekly limit for Fable", "never"],
+  const selects = () => all(app.page()).filter(({ type }) => type === "select");
+  const choose = (label: string, value: string) => selects().find(({ props }) => props["label"] === label)!.props["onChange"]({ value });
+  expect(selects().map(({ props }) => [props["label"], props["value"]])).toEqual([
+    ["Pit stop", "true"],
+    ["5-hour limit: what happens", "wait"],
+    ["5-hour limit: where", "97"],
+    ["Weekly limit: what happens", "wait"],
+    ["Weekly limit: where", "97"],
+    ["Weekly limit: how long to wait", "24"],
+    ["Weekly limit for Fable: what happens", "follow"],
+    ["Warn me", "7"],
   ]);
-  selects[1]!.props["onChange"]({ value: "always" });
-  selects[2]!.props["onChange"]({ value: "something else" });
-  selects[0]!.props["onChange"]({ value: "0" });
-  expect(app.world.asked.slice(-2)).toEqual([["change", { rules: { "claude-agent/five": "always" } }], ["change", { isOn: false }]]);
+  const rows = all(app.page()).filter(({ type }) => type === "settingsRow");
+  expect(rows.map(({ props }) => props["description"])).toContain("None of your plans has it now");
+
+  choose("5-hour limit: what happens", "end");
+  choose("Weekly limit: where", "90");
+  choose("Weekly limit: how long to wait", "null");
+  choose("Weekly limit for Fable: what happens", "warn");
+  choose("Weekly limit for Fable: what happens", "follow");
+  choose("Warn me", "0");
+  choose("Weekly limit: where", "something else");
+  choose("Pit stop", "false");
+  expect(app.world.asked.filter((asked) => typeof asked !== "string")).toEqual([
+    ["change", { limits: { "5-hour": { action: "end" } } }],
+    ["change", { limits: { weekly: { stopAt: 90 } } }],
+    ["change", { limits: { weekly: { maxWaitHours: null } } }],
+    ["change", { limits: { "weekly/fable": { action: "warn" } } }],
+    ["change", { limits: { "weekly/fable": null } }],
+    ["change", { warnBefore: 0 }],
+    ["change", { isOn: false }],
+  ]);
   app.emit({ ...calm, settings: { ...DEFAULT_SETTINGS, isOn: false } });
-  expect(rows().filter(({ type }) => type === "select")).toHaveLength(1);
+  expect(selects()).toHaveLength(1);
 });
 
 test("says when the server part isn't there", async () => {

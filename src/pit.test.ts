@@ -3,8 +3,9 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Limit } from "./limits.js";
-import { createPit, createShared, readSettings, type Ask, type Shared } from "./pit.js";
-import { BY_HAND, DEFAULT_SETTINGS, type Status, type Stop } from "./types.js";
+import { createPit, createShared, type Ask, type Shared } from "./pit.js";
+import type { Change } from "./settings.js";
+import { BY_HAND, DEFAULT_LIMIT, DEFAULT_SETTINGS, type Status } from "./types.js";
 
 const START = Date.parse("2026-12-31T12:00:00Z");
 const HOUR = 3_600_000;
@@ -24,12 +25,9 @@ function open(limits: Limit[] | null | Error, file: string | null = null, shared
   const close = pit.open();
   /** Sends a request, and tells whether it left. */
   function send(sessionID: string, model = "Claude Opus 5.6 opus", key = "claude-agent") {
-    const request = { hasLeft: false, said: [] as string[] };
-    const announce = ({ untilMs }: Stop) => {
-      request.said.push(`until ${untilMs === null ? "you say so" : (untilMs - START) / HOUR}`);
-      return () => void request.said.push("over");
-    };
-    void pit.gate({ sessionID, key, model, ask, announce }).then(() => (request.hasLeft = true));
+    const request = { hasLeft: false, isEnded: false };
+    const end = async () => void (request.isEnded = true);
+    void pit.gate({ sessionID, key, model, ask, end }).then(() => (request.hasLeft = true));
     return request;
   }
   const settle = () => Bun.sleep(5);
@@ -62,7 +60,6 @@ test("near the end every session waits, subagents too, and goes on after the res
       sinceMs: START,
       untilMs: START + 2 * HOUR,
       sessions: ["main", "child"],
-      asked: [],
     },
   ]);
 
@@ -89,8 +86,6 @@ test("a limit that is used up again right after its reset keeps them waiting", a
   await settle();
   expect(request.hasLeft).toBe(false);
   expect(pit.status().stops[0]).toMatchObject({ untilMs: START + 7 * HOUR, limit: { percent: 99 } });
-  // The new time is said too.
-  expect(request.said).toEqual(["until 2", "over", "until 7"]);
 });
 
 test("they go on also when nobody can tell the new numbers", async () => {
@@ -112,57 +107,115 @@ test("a limit that resets in days only warns", async () => {
   expect(pit.status().warnings).toEqual([
     {
       name: "claude-agent/week",
+      kind: "weekly",
       provider: "Claude",
       label: "Weekly \u00b7 all models",
       percent: 98,
       resetsAtMs: START + 100 * HOUR,
-      isStopping: false,
-      rule: "soon",
+      next: null,
+      settings: DEFAULT_LIMIT,
     },
   ]);
 });
 
-test("each limit has its own rule", async () => {
-  const { pit, send, settle, world } = open([at(FIVE_HOURS, 98), at(WEEK, 98), at(FABLE, 10)]);
-  await pit.change({ rules: { "claude-agent/five": "never" } });
-  const first = send("one");
+test("the 5-hour and the weekly limit have settings of their own", async () => {
+  const { pit, send, settle, world } = open([at(FIVE_HOURS, 92), at(WEEK, 92), at(FABLE, 10)]);
+  await pit.change({ limits: { "5-hour": { stopAt: 90 } } });
+  const five = send("one");
   await settle();
-  // Nobody waits: one only warns, and the other resets in days.
-  expect(first.hasLeft).toBe(true);
-  expect(pit.status().warnings).toMatchObject([{ rule: "never", isStopping: false }, { rule: "soon", isStopping: false }]);
+  expect(pit.status().stops).toMatchObject([{ key: "claude-agent/five", sessions: ["one"] }]);
 
-  await pit.change({ rules: { "claude-agent/week": "always" } });
-  expect(pit.status().settings.rules).toEqual({ "claude-agent/five": "never", "claude-agent/week": "always" });
-  const second = send("two");
+  // The other way round: the 5-hour limit only warns, and the weekly one is waited for as long as it takes.
+  await pit.change({ limits: { "5-hour": { action: "warn" }, weekly: { stopAt: 90, maxWaitHours: null } } });
   await settle();
-  expect(second.hasLeft).toBe(false);
-  expect(pit.status().stops).toMatchObject([{ key: "claude-agent/week", untilMs: START + 100 * HOUR }]);
+  expect(five.hasLeft).toBe(false);
+  expect(pit.status().stops).toMatchObject([{ key: "claude-agent/week", untilMs: START + 100 * HOUR, sessions: ["one"] }]);
+  expect(pit.status().warnings).toMatchObject([{ kind: "5-hour", next: null, settings: { action: "warn" } }]);
 
-  // Back to what it does by itself.
-  await pit.change({ rules: { "claude-agent/week": "soon" } });
+  // Up to 3 days isn't enough for a reset in 100 hours, until its last days.
+  await pit.change({ limits: { weekly: { maxWaitHours: 72 } } });
   await settle();
-  expect(second.hasLeft).toBe(true);
-  expect(pit.status().settings.rules).toEqual({ "claude-agent/five": "never" });
-  // In its last day the week is worth waiting for.
-  world.now = START + 80 * HOUR;
-  const third = send("three");
+  expect(five.hasLeft).toBe(true);
+  world.now = START + 30 * HOUR;
+  const late = send("two");
   await settle();
-  expect(third.hasLeft).toBe(false);
+  expect(late.hasLeft).toBe(false);
 });
 
-test("tells the limits that the user has, and no longer one that is gone", async () => {
-  const { pit, send, settle, world } = open([at(FIVE_HOURS, 10), at(FABLE, 0)]);
-  expect(pit.status().limits).toEqual([]);
-  await pit.look("claude-agent", async () => ({ provider: "Claude", limits: [at(FIVE_HOURS, 10), at(FABLE, 0)] }));
-  await pit.change({ rules: { "claude-agent/fable": "always" } });
-  expect(pit.status().limits).toEqual([
-    { name: "claude-agent/five", provider: "Claude", label: "5-hour limit", percent: 10, resetsAtMs: START + 2 * HOUR, rule: "soon" },
-    { name: "claude-agent/fable", provider: "Claude", label: "Weekly \u00b7 Fable", percent: 0, resetsAtMs: START + 5 * HOUR, rule: "always" },
-  ]);
-  world.limits = [at(WEEK, 20)];
+test("a request can end instead of waiting, and never leaves", async () => {
+  const { pit, send, settle } = open([at(FIVE_HOURS, 40), at(WEEK, 98)]);
+  await pit.change({ limits: { weekly: { action: "end" } } });
+  const request = send("main");
+  await settle();
+  // It doesn't matter how far the reset is.
+  expect(request).toEqual({ hasLeft: false, isEnded: true });
+  expect(pit.status()).toMatchObject({
+    stops: [],
+    ended: { sessionID: "main", provider: "Claude", percent: 98, resetsAtMs: START + 100 * HOUR, atMs: START },
+  });
+  // OpenCode says that the session was interrupted, and nothing stays behind.
+  pit.forget("main");
+  await settle();
+  expect(request.hasLeft).toBe(true);
+});
+
+test("who waits ends too, when the user chooses it in the meantime", async () => {
+  const { pit, send, settle } = open([at(FIVE_HOURS, 98)]);
+  const request = send("main");
+  await settle();
+  expect(request).toEqual({ hasLeft: false, isEnded: false });
+  await pit.change({ limits: { "5-hour": { action: "end" } } });
+  await settle();
+  expect(request).toEqual({ hasLeft: false, isEnded: true });
+});
+
+test("a limit for one model does the same as the weekly one, until it's changed", async () => {
+  const { pit, send, settle } = open([at(FABLE, 92)]);
+  const fable = (sessionID: string) => send(sessionID, "Claude Fable 5.2 fable");
+  await pit.change({ limits: { weekly: { stopAt: 90 } } });
+  const first = fable("one");
+  await settle();
+  expect(first.hasLeft).toBe(false);
+  await pit.change({ limits: { "weekly/fable": { action: "warn" } } });
+  await settle();
+  expect(first.hasLeft).toBe(true);
+  await pit.change({ limits: { "weekly/fable": null } });
+  const second = fable("two");
+  await settle();
+  expect(second.hasLeft).toBe(false);
+});
+
+test("the settings list the 5-hour and the weekly limit also when no plan has them, and the others seen", async () => {
+  const { pit, send, settle, world } = open([at(WEEK, 20), at(FABLE, 0)]);
+  const kinds = () => pit.status().limits.map(({ kind, used }) => [kind, used.map(({ percent }) => percent)]);
+  expect(kinds()).toEqual([["5-hour", []], ["weekly", []]]);
+  await pit.look("claude-agent", async () => ({ provider: "Claude", limits: [at(WEEK, 20), at(FABLE, 0)] }));
+  await pit.look("openai", async () => ({ provider: "ChatGPT", limits: [at(FIVE_HOURS, 3), { ...at(WEEK, 7), label: "Weekly limit" }] }));
+  expect(kinds()).toEqual([["5-hour", [3]], ["weekly", [20, 7]], ["weekly/fable", [0]]]);
+  expect(pit.status().limits.map(({ follows }) => follows)).toEqual([null, null, "weekly"]);
+  // One that is gone.
+  world.limits = [at(WEEK, 21)];
   send("main");
   await settle();
-  expect(pit.status().limits.map(({ name }) => name)).toEqual(["claude-agent/week"]);
+  expect(kinds()).toEqual([["5-hour", [3]], ["weekly", [21, 7]]]);
+});
+
+test("the early warning can come sooner, or not at all", async () => {
+  const { pit, send, settle, world } = open([at(FIVE_HOURS, 84), at(WEEK, 40)]);
+  const warned = async () => {
+    send("main");
+    await settle();
+    return pit.status().warnings.map(({ kind }) => kind);
+  };
+  expect(await warned()).toEqual([]);
+  await pit.change({ warnBefore: 15 });
+  expect(await warned()).toEqual(["5-hour"]);
+  await pit.change({ warnBefore: 0 });
+  expect(pit.status().warnings).toEqual([]);
+  // A limit that only warns still does, when it gets there.
+  await pit.change({ limits: { weekly: { action: "warn" } } });
+  world.limits = [at(FIVE_HOURS, 96), at(WEEK, 98)];
+  expect(await warned()).toEqual(["weekly"]);
 });
 
 test("warns before stopping, and forgets the warning after the reset", async () => {
@@ -170,7 +223,7 @@ test("warns before stopping, and forgets the warning after the reset", async () 
   const request = send("main");
   await settle();
   expect(request.hasLeft).toBe(true);
-  expect(pit.status().warnings).toMatchObject([{ label: "5-hour limit", percent: 92, isStopping: true }]);
+  expect(pit.status().warnings).toMatchObject([{ label: "5-hour limit", percent: 92, next: "wait" }]);
   world.now = START + 2 * HOUR;
   await pit.tick();
   expect(pit.status().warnings).toEqual([]);
@@ -219,7 +272,7 @@ test("a stop by hand holds every provider until the user goes on, also when the 
   const other = send("two", "GPT", "openai");
   await settle();
   expect([claude.hasLeft, other.hasLeft]).toEqual([false, false]);
-  expect(pit.status().stops).toEqual([{ key: BY_HAND, limit: null, sinceMs: START, untilMs: null, sessions: ["one", "two"], asked: [] }]);
+  expect(pit.status().stops).toEqual([{ key: BY_HAND, limit: null, sinceMs: START, untilMs: null, sessions: ["one", "two"] }]);
   await pit.tick();
   await pit.goOn();
   await settle();
@@ -234,43 +287,21 @@ test("an interrupted session leaves the stop, and the last one takes it away", a
   pit.forget("one");
   await settle();
   expect(pit.status().stops).toMatchObject([{ sessions: ["two"] }]);
+  const heard: number[][] = [];
+  pit.listen(({ stops }) => heard.push(stops.map(({ sessions }) => sessions.length)));
   pit.forget("two");
-  await pit.tick();
   expect(pit.status().stops).toEqual([]);
-});
-
-test("a request says that it waits, and takes it back however it ends", async () => {
-  const { pit, send, settle } = open([at(FIVE_HOURS, 98)]);
-  const [one, two] = [send("one"), send("two")];
-  await settle();
-  pit.forget("one");
-  await pit.goOn();
-  await settle();
-  expect([one.said, two.said]).toEqual([["until 2", "over"], ["until 2", "over"]]);
-  await pit.stop();
-  const byHand = send("three");
-  await settle();
-  expect(byHand.said).toEqual(["until you say so"]);
-});
-
-test("a question is known to every copy of the plugin, and answered once", async () => {
-  const shared = createShared();
-  const [one, other] = [open([at(FIVE_HOURS, 98)], null, shared), open([], null, shared)];
-  one.send("main");
-  await one.settle();
-  one.pit.addQuestion("frm_1", { sessionID: "main", hasOptions: false });
-  expect(other.pit.status().stops).toMatchObject([{ sessions: ["main"], asked: ["main"] }]);
-  expect(other.pit.takeQuestion("frm_1")).toMatchObject({ sessionID: "main" });
-  expect(one.pit.takeQuestion("frm_1")).toBeUndefined();
-  expect(one.pit.status().stops).toMatchObject([{ asked: [] }]);
+  // First that nobody waits, so that it isn't told as a stop that is over.
+  expect(heard).toEqual([[0], []]);
 });
 
 test("changing the settings lets go who no longer has to wait", async () => {
-  for (const change of [{ isOn: false }, { stopAt: 99 }, { rules: { "claude-agent/five": "never" as const } }]) {
+  const five = (own: object): Change => ({ limits: { "5-hour": own } });
+  for (const change of [{ isOn: false }, five({ stopAt: 99 }), five({ action: "warn" })]) {
     const { pit, send, settle } = open([at(FIVE_HOURS, 98)]);
     const request = send("main");
     await settle();
-    await pit.change({ stopAt: 98 });
+    await pit.change(five({ stopAt: 98 }));
     await settle();
     expect(request.hasLeft).toBe(false);
     await pit.change(change);
@@ -305,8 +336,8 @@ test("OpenCode loads a copy for each folder, and they share one pit", async () =
   await other.pit.goOn();
   await one.settle();
   expect(request.hasLeft).toBe(true);
-  await one.pit.change({ stopAt: 80 });
-  expect(other.pit.status().settings.stopAt).toBe(80);
+  await one.pit.change({ warnBefore: 15 });
+  expect(other.pit.status().settings.warnBefore).toBe(15);
 });
 
 test("a reload of the plugin keeps them waiting, and when it's gone nobody stays behind", async () => {
@@ -328,7 +359,7 @@ test("the settings, a stop by hand and what was let past survive a restart", asy
   try {
     const file = join(folder, "deep", "state.json");
     const first = open([at(FIVE_HOURS, 98)], file);
-    await first.pit.change({ stopAt: 95 });
+    await first.pit.change({ limits: { "5-hour": { stopAt: 95 } } });
     first.send("main");
     await first.settle();
     await first.pit.goOn();
@@ -339,7 +370,7 @@ test("the settings, a stop by hand and what was let past survive a restart", asy
     await second.pit.ready;
     const request = second.send("main");
     await second.settle();
-    expect(second.pit.status()).toMatchObject({ settings: { stopAt: 95 }, stops: [{ key: BY_HAND, sinceMs: START }] });
+    expect(second.pit.status()).toMatchObject({ settings: { limits: { "5-hour": { stopAt: 95 } } }, stops: [{ key: BY_HAND, sinceMs: START }] });
     await second.pit.goOn();
     await second.settle();
     expect(request.hasLeft).toBe(true);
@@ -353,10 +384,10 @@ test("two choices at the same moment are both saved", async () => {
   try {
     const file = join(folder, "state.json");
     const { pit } = open([], file);
-    await Promise.all([pit.change({ stopAt: 95 }), pit.stop(), pit.change({ rules: { week: "always" } })]);
+    await Promise.all([pit.change({ warnBefore: 3 }), pit.stop(), pit.change({ limits: { weekly: { action: "end" } } })]);
     const { pit: next } = open([], file);
     await next.ready;
-    expect(next.status()).toMatchObject({ settings: { stopAt: 95, rules: { week: "always" } }, stops: [{ key: BY_HAND }] });
+    expect(next.status()).toMatchObject({ settings: { warnBefore: 3, limits: { weekly: { action: "end" } } }, stops: [{ key: BY_HAND }] });
   } finally {
     await rm(folder, { recursive: true });
   }
@@ -374,12 +405,4 @@ test("tells each change once, to the last who listens", async () => {
   stopListening();
   await pit.goOn();
   expect(heard.at(-1)![0]).toBe("first");
-});
-
-test("settings that make no sense become the default ones", () => {
-  expect(readSettings(undefined)).toEqual(DEFAULT_SETTINGS);
-  expect(readSettings({ stopAt: 900, rules: { a: "soon", b: "sometimes" as never } })).toEqual(DEFAULT_SETTINGS);
-  expect(readSettings({ stopAt: Number.NaN, rules: null as never })).toEqual(DEFAULT_SETTINGS);
-  expect(readSettings({ rules: { a: "always", b: "never" } }).rules).toEqual({ a: "always", b: "never" });
-  expect(readSettings({ isOn: false, stopAt: 80 })).toEqual({ ...DEFAULT_SETTINGS, isOn: false, stopAt: 80 });
 });

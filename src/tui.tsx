@@ -1,11 +1,12 @@
 /** @jsxImportSource @opentui/solid */
 import { Plugin } from "@opencode/plugin/tui";
-import { createSignal } from "solid-js";
-import { Bar } from "./bar.js";
+import { createEffect, createMemo, createSignal, onCleanup } from "solid-js";
+import { Bar, Still } from "./bar.js";
+import { createMenu } from "./menu.js";
 import { createTeller } from "./news.js";
 import { PitStop } from "./rpc.js";
 import { CHANGED_EVENT, RPC_ID, type Status } from "./types.js";
-import { choiceOf, nameOfLimit, RULE_CHOICES, ruleText, settingsFor, STOP_CHOICES } from "./words.js";
+import { stopOn } from "./words.js";
 
 const TICK_MS = 5_000;
 const TOAST_MS = 10_000;
@@ -22,8 +23,9 @@ export default Plugin.define({
     /** The session on screen and its subagents. */
     function shown(): string[] {
       const route = context.ui.router.current();
-      return route.type === "session" ? [route.sessionID, ...context.data.session.family(route.sessionID)] : [];
+      return route.type === "session" ? familyOf(route.sessionID) : [];
     }
+    const familyOf = (sessionID: string) => [sessionID, ...context.data.session.family(sessionID)];
 
     function show(next: Status): void {
       setNow(Date.now());
@@ -53,33 +55,11 @@ export default Plugin.define({
       if (next && !status()) show(next as unknown as Status);
     }
 
-    async function choose(): Promise<void> {
-      const known = await ask(() => pit.status({}));
-      if (!known) return;
-      const stopAt = await context.ui.dialog.select({
-        title: "When should your work stop?",
-        current: choiceOf(known.settings),
-        options: STOP_CHOICES,
-      });
-      if (stopAt === undefined) return;
-      let changed = await ask(() => pit.change(settingsFor(stopAt)));
-      // One limit at a time, until Esc.
-      while (changed?.settings.isOn && changed.limits.length > 0) {
-        const { limits } = changed;
-        const name = await context.ui.dialog.select({
-          title: "Choose a limit, or Esc when done",
-          options: limits.map((limit) => ({ value: limit.name, title: nameOfLimit(limit), description: ruleText(limit.rule) })),
-        });
-        const limit = limits.find((item) => item.name === name);
-        if (!limit) return;
-        const rule = await context.ui.dialog.select({
-          title: `When ${nameOfLimit(limit)} is almost used up`,
-          current: limit.rule,
-          options: RULE_CHOICES.map(({ value, title }) => ({ value, title })),
-        });
-        if (rule !== undefined) changed = await ask(() => pit.change({ rules: { [limit.name]: rule } }));
-      }
-    }
+    const openMenu = createMenu({
+      select: (dialog) => context.ui.dialog.select(dialog),
+      read: () => ask(() => pit.status({})),
+      change: (change) => ask(() => pit.change(change)),
+    });
 
     void load();
     const timer = setInterval(() => {
@@ -94,6 +74,16 @@ export default Plugin.define({
       append: "session.composer.top",
       render: () => <>{status() && <Bar status={status()!} now={now()} shown={shown()} onGoOn={goOn} />}</>,
     });
+    const isHeld = createMemo(() => status() !== null && stopOn(status()!, shown()) !== undefined);
+    createEffect(() => {
+      if (!isHeld()) return;
+      const giveBack = context.ui.slot({
+        replace: "prompt.footer.status",
+        render: ({ sessionID }) => <Still stop={sessionID ? stopOn(status()!, familyOf(sessionID)) : undefined} now={now()} />,
+      });
+      // With the stop, so that OpenCode's own is there again.
+      onCleanup(giveBack);
+    });
     context.keymap.layer(() => ({
       mode: "global",
       commands: [
@@ -107,11 +97,11 @@ export default Plugin.define({
         },
         {
           id: "pitstop.settings",
-          title: "Pit stop: when to stop by itself",
+          title: "Pit stop: settings",
           group: "Pit stop",
           palette: true,
           slash: { name: "pitstop-settings" },
-          run: choose,
+          run: openMenu,
         },
       ],
     }));
