@@ -46,6 +46,9 @@
     "build:gui": "bun run scripts/build-gui.ts",
     "typecheck": "tsc --noEmit"
   },
+  "dependencies": {
+    "opencode-gauges": "0.6.0"
+  },
   "peerDependencies": {
     "@opencode/plugin": ">=2.5.1",
     "@opentui/core": ">=0.8.0",

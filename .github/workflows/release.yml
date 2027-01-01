@@ -39,7 +39,7 @@ jobs:
           version="$(node -p 'require("./package.json").version')"
           [ "$GITHUB_REF_NAME" = "v$version" ] || { echo "::error::The tag is $GITHUB_REF_NAME, but package.json says $version"; exit 1; }
           git merge-base --is-ancestor "$GITHUB_SHA" origin/master || { echo "::error::This commit isn't on master"; exit 1; }
-      # Nothing is installed here: the package has no build step and no dependencies.
+      # Nothing is installed here: the package has no build step.
       - run: npm publish --access public --ignore-scripts
 
   notes:

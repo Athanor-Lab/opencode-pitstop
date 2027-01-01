@@ -4,9 +4,11 @@ import { join } from "node:path";
 
 const ROOT = join(import.meta.dir, "..");
 
-test("installs nothing but itself, because OpenCode brings the rest", async () => {
+test("installs only the reader of the limits with it, because OpenCode brings the rest", async () => {
   const { dependencies, peerDependencies, peerDependenciesMeta } = await Bun.file(join(ROOT, "package.json")).json();
-  expect(dependencies).toBeUndefined();
+  // It reads sign-ins where opencode-gauges isn't loaded, so a new version comes only with a new one of this plugin.
+  expect(Object.keys(dependencies)).toEqual(["opencode-gauges"]);
+  expect(dependencies["opencode-gauges"]).toMatch(/^\d+\.\d+\.\d+$/);
   const optional = Object.fromEntries(Object.keys(peerDependencies).map((name) => [name, { optional: true }]));
   expect(peerDependenciesMeta).toEqual(optional);
 });

@@ -4,7 +4,7 @@ What changed for the people who use the plugin. The rules for the numbers are in
 
 ## Unreleased
 
-## 0.1.0 (2026-12-31)
+## 0.1.0 (2027-01-01)
 
 The first version.
 
