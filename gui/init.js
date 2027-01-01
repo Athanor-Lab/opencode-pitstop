@@ -11,7 +11,7 @@ function lineOf(status, nowMs, shown = []) {
   if (stop)
     return { isStop: true, text: [reasonOf(stop), endOf(stop, nowMs), waitingOf(stop)].filter(Boolean).join(" · ") };
   if (status.isBlind)
-    return { isStop: false, text: "opencode-pitstop needs opencode-gauges to know your limits" };
+    return { isStop: false, text: "Pit stop can't read your limits: add opencode-gauges" };
   return null;
 }
 var stopOn = ({ stops }, shown) => stops.find(({ sessions }) => sessions.some((id) => shown.includes(id)));

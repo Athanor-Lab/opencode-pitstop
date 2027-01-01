@@ -48,7 +48,7 @@ test("a request that ended says why, and where to change it", () => {
 });
 
 test("says what is missing, but a stop is more important", () => {
-  expect(lineOf(status([], true), NOW)).toEqual({ isStop: false, text: "opencode-pitstop needs opencode-gauges to know your limits" });
+  expect(lineOf(status([], true), NOW)).toEqual({ isStop: false, text: "Pit stop can't read your limits: add opencode-gauges" });
   expect(lineOf(status([stop()], true), NOW)?.isStop).toBe(true);
 });
 
