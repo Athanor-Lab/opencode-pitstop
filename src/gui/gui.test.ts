@@ -98,6 +98,19 @@ test("the line is above the message box only during a stop, with a button to go 
   expect(app.notified).toEqual(["Pit stop", "Pit stop over"]);
 });
 
+test("limits that can't be read have a line without a button, and one notification", async () => {
+  const app = await start(calm);
+  const blind: Status = { ...calm, unread: [{ key: "openai", provider: "ChatGPT", error: "expired", sessions: ["child", "main"] }] };
+  app.emit(blind);
+  app.emit({ ...blind, warnings: [] });
+  const nodes = all(app.line());
+  expect(nodes.find(({ type }) => type === "text")!.props["text"]).toBe("Pit stop can't read ChatGPT's limits: it refused the login. Your work won't stop before a limit");
+  expect(nodes.some(({ type }) => type === "button")).toBe(false);
+  expect([app.toasts, app.notified]).toEqual([["Limits can't be read"], ["Limits can't be read"]]);
+  app.emit(calm);
+  expect(all(app.line())).toHaveLength(1);
+});
+
 test("the command stops, and then lets them go on", async () => {
   const app = await start(calm);
   app.commands["toggle"]!();

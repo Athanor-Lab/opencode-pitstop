@@ -46,6 +46,25 @@ test("a stop of some minutes isn't worth a system notification", () => {
   expect([...read(status({ stops: [STOP] }), NOW), ...read(status(), NOW)].map(({ isForAway }) => isForAway)).toEqual([true, true]);
 });
 
+test("tells once that limits can't be read, until they are again", () => {
+  const unread = (error = "network", sessions = ["main"]) => status({ unread: [{ key: "openai", provider: "ChatGPT", error, sessions }] });
+  const { read } = createTeller();
+  expect(read(unread(), NOW, ["main"])).toEqual([
+    { title: "Limits can't be read", message: "Pit stop can't read ChatGPT's limits: there is no answer. Your work won't stop before a limit", isForAway: true },
+  ]);
+  // Another reason, another chat, or nobody that uses it for a moment.
+  for (const next of [unread("expired"), unread("expired", ["other"]), unread("expired", []), unread()]) expect(read(next, NOW, ["main"])).toEqual([]);
+  expect(read(status(), NOW, ["main"])).toEqual([]);
+  expect(titles(read(unread(), NOW, ["main"]))).toEqual(["Limits can't be read"]);
+});
+
+test("limits that can't be read are told in every window, and outside OpenCode only once", () => {
+  const unread = status({ unread: [{ key: "openai", provider: "ChatGPT", error: "expired", sessions: ["main"] }] });
+  const isForAway = (shown?: string[]) => createTeller().read(unread, NOW, shown).map((news) => news.isForAway);
+  expect([isForAway(["main"]), isForAway(["other"]), isForAway()]).toEqual([[true], [false], [true]]);
+  expect(createTeller().read({ ...status(), unread: undefined } as never, NOW)).toEqual([]);
+});
+
 test("a request that the user interrupted doesn't go on", () => {
   const { read } = createTeller();
   read(status({ stops: [STOP] }), NOW, ["main"]);

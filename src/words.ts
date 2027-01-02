@@ -1,5 +1,5 @@
 /** What the windows say, in the terminal and in the desktop app. No UI here. */
-import { DEFAULT_LIMIT, DEFAULT_SETTINGS, type Action, type Ending, type KnownLimit, type LimitName, type Status, type Stop, type Warning } from "./types.js";
+import { CLAUDE_ID, DEFAULT_LIMIT, DEFAULT_SETTINGS, type Action, type Ending, type KnownLimit, type LimitName, type Status, type Stop, type Unread, type Warning } from "./types.js";
 
 export interface Line {
   /** Whether requests are waiting, or the plugin has a problem. */
@@ -13,7 +13,36 @@ export function lineOf(status: Status, nowMs: number, shown: readonly string[] =
   const stop = stopOn(status, shown) ?? status.stops[0];
   if (stop) return { isStop: true, text: [reasonOf(stop), endOf(stop, nowMs), waitingOf(stop)].filter(Boolean).join(" \u00b7 ") };
   if (status.isBlind) return { isStop: false, text: "Pit stop can't read your limits: add opencode-gauges" };
-  return null;
+  const unread = unreadIn(status).find(({ sessions }) => sessions.some((id) => shown.includes(id)));
+  return unread ? { isStop: false, text: unreadText(unread) } : null;
+}
+
+/** A server part of another version can leave them out. */
+export const unreadIn = ({ unread }: Partial<Pick<Status, "unread">>): Unread[] => unread ?? [];
+
+/** Whose limits can't be read, why, and what it means. */
+export function unreadText({ key, provider, error }: Unread): string {
+  const start = `Pit stop can't read ${provider}'s limits: ${whyOf(error, key === CLAUDE_ID)}. Your work won't stop before a limit`;
+  if (key !== CLAUDE_ID) return start;
+  if (error === "expired") return `${start}. To sign in again: claude auth login`;
+  return error === "no_credentials" ? `${start}. To sign in: claude auth login` : start;
+}
+
+function whyOf(error: string, isClaude: boolean): string {
+  switch (error) {
+    case "expired":
+      return isClaude ? "the login has expired" : "it refused the login";
+    case "no_credentials":
+      return isClaude ? "nobody is signed in to Claude Code" : "nobody is signed in";
+    case "format":
+      return "it sent an unknown answer";
+    case "network":
+      return "there is no answer";
+    case "rate_limited":
+      return "it was asked too often";
+    default:
+      return /^http_\d+$/.test(error) ? `it answered HTTP ${error.slice("http_".length)}` : "something went wrong";
+  }
 }
 
 /** The stop that holds one of the given sessions. */

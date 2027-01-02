@@ -72,7 +72,7 @@ The 5-hour limit and the weekly one have settings of their own, and so has every
 - A limit that counts one model only stops the agents that use that model, and one that counts images, code completions or tools never stops anyone.
 - If you change your mind during a stop, `/pitstop` or a click on **go on now** lets them go, and Esc cancels the request as usual.
 - After you let them go on, they aren't stopped again for the same limit until it resets.
-- When the numbers can't be read, the agents go on.
+- When the numbers can't be read, the agents go on, and the last ones known hold until their reset. If that lasts, or your login has expired, a line above the message box says so, because your work won't stop before a limit. A provider that only has a balance never gets that line.
 - With `opencode run`, where nobody can answer, it waits for the reset and then finishes.
 
 ## Good to know
