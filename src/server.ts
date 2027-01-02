@@ -2,6 +2,7 @@ import { Plugin } from "@opencode/plugin";
 import { createAsk, type Answer } from "./ask.js";
 import { createPit, type Request } from "./pit.js";
 import { isRefusal, resetOf } from "./refusal.js";
+import { createListener } from "./replies.js";
 import { Gauges, GAUGES_ID, PitStop } from "./rpc.js";
 import type { Change } from "./settings.js";
 import { RPC_ID } from "./types.js";
@@ -107,9 +108,12 @@ export default Plugin.define({
       if (next) event.decision = next === "retry" ? { retry: true, delay: 0 } : { retry: false };
     });
 
+    const listen = createListener();
     void (async () => {
-      for await (const { type, data } of context.event.subscribe({ signal: listening.signal })) {
-        if (type === "session.step.ended") void ask.hear(data.sessionID, data.native).catch(() => {});
+      for await (const event of context.event.subscribe({ signal: listening.signal })) {
+        const { type, data } = event;
+        const heard = listen(event);
+        if (heard) void ask.hear(heard.sessionID, heard.native).catch(() => {});
         const { sessionID } = (data ?? {}) as { sessionID?: string };
         if (ENDINGS.has(type) && sessionID) pit.forget(sessionID);
         else if (type === "session.execution.succeeded" && sessionID) pit.finish(sessionID);
