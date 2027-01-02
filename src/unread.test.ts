@@ -187,12 +187,15 @@ test("a chat is told about its subagents' provider too, as long as they work", a
 });
 
 test("a refused request is a real one too, and nothing is told while the plugin is off", async () => {
-  const { pit, ask, unread } = open({ openai: never("openai", "expired", true) });
+  const { world, pit, ask, unread, pass } = open({ openai: never("openai", "expired", true) });
   void pit.refused({ sessionID: "main", key: "openai", model: "A model", ask }, START + HOUR);
   await Bun.sleep(5);
   expect(unread()).toEqual(["ChatGPT, expired, main"]);
   await pit.change({ isOn: false });
   expect(unread()).toEqual([]);
+  const asked = world.asked.length;
+  await pass(2 * 5 * MINUTE);
+  expect(world.asked).toHaveLength(asked);
 });
 
 test("an older opencode-gauges doesn't say who has a plan, but Claude always does", async () => {

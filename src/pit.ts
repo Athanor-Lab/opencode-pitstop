@@ -494,6 +494,8 @@ export function createPit({
       if (!shared.saved.settings.isOn || actionOf(source.kind, limit) !== "wait") release(name);
     }
     for (const name of [...warnings.keys()]) if (!isWorthy(name)) warnings.delete(name);
+    // Nobody looks at the limits while it's off. The next request finds out again.
+    if (!shared.saved.settings.isOn) gaps.clear();
     tell();
     await saving;
   }
