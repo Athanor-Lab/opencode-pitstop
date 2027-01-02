@@ -1,6 +1,6 @@
 {
   "name": "opencode-pitstop",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Stops OpenCode's agents just before your AI plan's limit runs out, and lets them go on when it resets",
   "keywords": [
     "opencode",
