@@ -4,6 +4,8 @@ What changed for the people who use the plugin. The rules for the numbers are in
 
 ## Unreleased
 
+## 0.2.0 (2027-01-02)
+
 ### Added
 
 - When your plan's limits can't be read, it solves it by itself as far as it can: the login is renewed, the question is asked again, and Claude's limits are taken from its own replies.

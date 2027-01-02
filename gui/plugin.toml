@@ -1,6 +1,6 @@
 id = "pitstop"
 name = "Pit stop"
-version = "0.1.0"
+version = "0.2.0"
 contract = "1.22"
 description = "Stops the agents just before your plan's limit runs out, and lets them go on when it resets"
 # Only to ask the server part, which does the work.
