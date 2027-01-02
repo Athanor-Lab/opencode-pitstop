@@ -11,7 +11,7 @@ What changed for the people who use the plugin. The rules for the numbers are in
 
 ### Fixed
 
-- A limit that has nothing to do with a request no longer stops it: ChatGPT's limits of a single model for who uses another one, NanoGPT's images, Copilot's completions and the tools of the GLM Coding Plan. They don't warn either, and the last three are no longer in the settings. If you have opencode-gauges, it needs its next version.
+- A limit that has nothing to do with a request no longer stops it: ChatGPT's limits of a single model for who uses another one, NanoGPT's images, Copilot's completions and the tools of the GLM Coding Plan. They don't warn either, and the last three are no longer in the settings. If you have opencode-gauges, it needs its 0.7.0.
 
 ## 0.1.0 (2027-01-01)
 
