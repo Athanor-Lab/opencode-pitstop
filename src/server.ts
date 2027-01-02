@@ -109,6 +109,7 @@ export default Plugin.define({
 
     void (async () => {
       for await (const { type, data } of context.event.subscribe({ signal: listening.signal })) {
+        if (type === "session.step.ended") void ask.hear(data.sessionID, data.native).catch(() => {});
         const { sessionID } = (data ?? {}) as { sessionID?: string };
         if (ENDINGS.has(type) && sessionID) pit.forget(sessionID);
         else if (type === "session.execution.succeeded" && sessionID) pit.finish(sessionID);

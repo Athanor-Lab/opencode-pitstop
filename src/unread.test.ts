@@ -6,6 +6,8 @@ import { createPit, createShared, type Ask } from "./pit.js";
 const START = Date.parse("2026-12-31T12:00:00Z");
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
+/** As long as the plugins try by themselves before anything is said. */
+const TRIES = 31_000;
 
 const limit = (percent: number, resetsInMs: number | null = 2 * HOUR) => ({
   id: "five",
@@ -57,14 +59,30 @@ function open(states: Record<string, State | null>, shared = createShared()) {
   return { world, pit, ask, send, unread, pass, shared };
 }
 
-test("a sign-in that is over is told at once, for every provider with a plan, and the request leaves", async () => {
+test("a sign-in that is over is told soon, for every provider with a plan, and the request leaves", async () => {
   for (const error of ["expired", "no_credentials", "format"]) {
-    const { pit, send, unread } = open({ openai: never("openai", error, true), "claude-agent": read("claude-agent", { error }) });
+    const { pit, send, unread, pass } = open({ openai: never("openai", error, true), "claude-agent": read("claude-agent", { error }) });
     expect(await send("one")).toBe(true);
     expect(await send("two", "claude-agent")).toBe(true);
+    expect(unread()).toEqual([]);
+    await pass(TRIES);
     expect(unread()).toEqual([`ChatGPT, ${error}, one`, `Claude, ${error}, two`]);
     expect(pit.status().isBlind).toBe(false);
   }
+});
+
+test("what the plugins solve by themselves is never told", async () => {
+  const { world, send, unread, pass } = open({ "claude-agent": never("claude-agent", "expired", true) });
+  await send("main", "claude-agent");
+  await pass(5_000);
+  // The limits came with the first reply, and opencode-gauges has them now.
+  world.states["claude-agent"] = read("claude-agent", { fetchedAtMs: START + 6_000 });
+  for (let index = 0; index < 10; index++) {
+    await pass(5_000);
+    expect(unread()).toEqual([]);
+  }
+  // It only asked for what was already known, which costs nobody a request.
+  expect(world.asked.filter(([, maxAgeMs]) => maxAgeMs !== null)).toHaveLength(1);
 });
 
 test("a provider that only has a balance is never told, read or not", async () => {
@@ -100,16 +118,19 @@ test("without any number, a passing problem has to last ten minutes", async () =
 test("it's over when the limits are read again, also without a new request", async () => {
   const { world, send, unread, pass } = open({ openai: read("openai", { error: "expired" }) });
   await send("main");
-  world.states["openai"] = read("openai", { fetchedAtMs: START + MINUTE });
   await pass(MINUTE);
   expect(unread()).toEqual(["ChatGPT, expired, main"]);
-  await pass(4 * MINUTE);
+  world.states["openai"] = read("openai", { fetchedAtMs: START + 2 * MINUTE });
+  await pass(3 * MINUTE);
+  expect(unread()).toEqual(["ChatGPT, expired, main"]);
+  await pass(MINUTE);
   expect(unread()).toEqual([]);
   // It asked for newer numbers, and not only for what was known.
   expect(world.asked.at(-1)).toEqual(["openai", MINUTE]);
 
-  world.states["openai"] = read("openai", { fetchedAtMs: START + MINUTE, error: "expired" });
+  world.states["openai"] = read("openai", { fetchedAtMs: START + 2 * MINUTE, error: "expired" });
   await send("main");
+  await pass(TRIES);
   expect(unread()).toHaveLength(1);
   // Signed in with a key that has no plan.
   world.states["openai"] = null;
@@ -125,16 +146,16 @@ test("once nobody uses a provider, it's no longer asked for new numbers", async 
 });
 
 test("what is known from before a new try isn't told, and a failed one is tried again soon", async () => {
-  const { world, send, unread, ask } = open({ openai: read("openai", { error: "expired" }) });
+  const { world, send, unread, pass } = open({ openai: read("openai", { error: "expired" }) });
   const answers = { ...world.states };
   // The user has signed in again since then, and the next try works.
   world.states = new Proxy(answers, {
     get: (known, key: string) => (world.asked.at(-1)![1] === null ? known[key] : read(key, { fetchedAtMs: START + 1 })),
   });
   await send("main");
-  expect(unread()).toEqual([]);
   expect(world.asked).toEqual([["openai", null], ["openai", MINUTE]]);
-  expect(ask).toBeFunction();
+  await pass(TRIES);
+  expect(unread()).toEqual([]);
 });
 
 test("looking at every provider for the settings tells nothing", async () => {
@@ -148,13 +169,15 @@ test("another folder, with older numbers and no try of its own, doesn't take it 
   const first = open({ openai: read("openai", { error: "expired", fetchedAtMs: START - MINUTE }) });
   const other = open({ openai: read("openai", { fetchedAtMs: START - HOUR }) }, first.shared);
   await first.send("main");
+  await first.pass(TRIES);
   await other.pit.look("openai", other.ask);
   expect(first.unread()).toEqual(["ChatGPT, expired, main"]);
 });
 
 test("the last numbers still stop a request, until their reset", async () => {
-  const { world, pit, send, unread } = open({ openai: read("openai", { rows: [limit(98)], error: "expired" }) });
+  const { world, pit, send, unread, pass } = open({ openai: read("openai", { rows: [limit(98)], error: "expired" }) });
   expect(await send("main")).toBe(false);
+  await pass(TRIES);
   expect(pit.status().stops).toHaveLength(1);
   expect(unread()).toEqual(["ChatGPT, expired, main"]);
   await pit.goOn();
@@ -163,20 +186,23 @@ test("the last numbers still stop a request, until their reset", async () => {
 });
 
 test("each chat is told about the provider it uses now", async () => {
-  const { send, unread } = open({ openai: never("openai", "expired", true), "claude-agent": read("claude-agent") });
+  const { send, unread, pass } = open({ openai: never("openai", "expired", true), "claude-agent": read("claude-agent") });
   await send("main", "claude-agent");
+  await pass(TRIES);
   expect(unread()).toEqual([]);
   await send("main", "openai");
   await send("other", "openai");
+  await pass(TRIES);
   expect(unread()).toEqual(["ChatGPT, expired, main other"]);
   await send("main", "claude-agent");
   expect(unread()).toEqual(["ChatGPT, expired, other"]);
 });
 
 test("a chat is told about its subagents' provider too, as long as they work", async () => {
-  const { pit, send, unread } = open({ openai: never("openai", "expired", true), "claude-agent": read("claude-agent") });
+  const { pit, send, unread, pass } = open({ openai: never("openai", "expired", true), "claude-agent": read("claude-agent") });
   await send("child", "openai", ["main"]);
   await send("main", "claude-agent");
+  await pass(TRIES);
   expect(unread()).toEqual(["ChatGPT, expired, child main"]);
   pit.finish("child");
   expect(unread()).toEqual(["ChatGPT, expired, "]);
@@ -190,6 +216,7 @@ test("a refused request is a real one too, and nothing is told while the plugin 
   const { world, pit, ask, unread, pass } = open({ openai: never("openai", "expired", true) });
   void pit.refused({ sessionID: "main", key: "openai", model: "A model", ask }, START + HOUR);
   await Bun.sleep(5);
+  await pass(TRIES);
   expect(unread()).toEqual(["ChatGPT, expired, main"]);
   await pit.change({ isOn: false });
   expect(unread()).toEqual([]);
@@ -199,9 +226,10 @@ test("a refused request is a real one too, and nothing is told while the plugin 
 });
 
 test("an older opencode-gauges doesn't say who has a plan, but Claude always does", async () => {
-  const { send, unread } = open({ "claude-agent": never("claude-agent", "no_credentials"), openai: never("openai", "expired"), deepseek: never("deepseek", "expired") });
+  const { send, unread, pass } = open({ "claude-agent": never("claude-agent", "no_credentials"), openai: never("openai", "expired"), deepseek: never("deepseek", "expired") });
   await send("one", "claude-agent");
   await send("two", "openai");
   await send("three", "deepseek");
+  await pass(TRIES);
   expect(unread()).toEqual(["Claude, no_credentials, one"]);
 });

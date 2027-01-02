@@ -2,7 +2,11 @@ import { readLimits } from "./limits.js";
 import type { Ask } from "./pit.js";
 
 /** Answers as opencode-gauges does, whoever it is. */
-export type Answer = (id: string, maxAgeMs: number | null) => Promise<unknown>;
+export interface Answer {
+  (id: string, maxAgeMs: number | null): Promise<unknown>;
+  /** Takes the limits that came with a reply. Only a newer reader can. */
+  hear?(sessionID: string, native: unknown): Promise<void>;
+}
 
 interface Sources {
   /** The plugin, over RPC. */
@@ -17,10 +21,10 @@ interface Sources {
  * Asks opencode-gauges, so that the limits on screen and the ones used here are the same. Only
  * who doesn't have it gets its reader instead. Throws when nobody can answer.
  */
-export function createAsk({ gauges, hasGauges, loadReader }: Sources): Ask {
+export function createAsk({ gauges, hasGauges, loadReader }: Sources): Ask & Required<Pick<Answer, "hear">> {
   let hasAnswered = false;
   let reader: Promise<Answer | null> | undefined;
-  return async (id, maxAgeMs) => {
+  const ask: Ask = async (id, maxAgeMs) => {
     try {
       const answer = await gauges(id, maxAgeMs);
       hasAnswered = true;
@@ -35,4 +39,7 @@ export function createAsk({ gauges, hasGauges, loadReader }: Sources): Ask {
       return readLimits(await read(id, maxAgeMs), id);
     }
   };
+  // opencode-gauges hears the replies by itself.
+  const hear = async (sessionID: string, native: unknown) => void (await (await reader)?.hear?.(sessionID, native));
+  return Object.assign(ask, { hear });
 }

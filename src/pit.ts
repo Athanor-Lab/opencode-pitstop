@@ -41,8 +41,10 @@ const BRIEF = "brief";
 const LOOK_MS = 5 * 60_000;
 /** It is, when it's this many points lower: the same number can differ a little from one place to another. */
 const BACK = 10;
-/** These don't pass by themselves, and the others may: then the last numbers are good for a while. */
+/** These seldom pass by themselves, and the others may: then the last numbers are good for a while. */
 const LASTING = new Set(["expired", "no_credentials", "format"]);
+/** How long opencode-gauges has to solve it before the user hears about it: it renews logins, and takes limits from replies. */
+const SOLVE_MS = 30_000;
 const GOOD_MS = 10 * 60_000;
 /** How long after its last request a provider that can't be read is still tried again. */
 const IN_USE_MS = 3_600_000;
@@ -362,15 +364,18 @@ export function createPit({
   }
 
   /** Whether the limits are missed: the last numbers are good for a while, if the problem can pass. */
-  const isMissed = ({ failure, readAtMs, sinceMs }: Gap) => LASTING.has(failure) || now() - (readAtMs ?? sinceMs) > GOOD_MS;
+  const isMissed = ({ failure, readAtMs, sinceMs }: Gap) =>
+    LASTING.has(failure) ? now() - sinceMs > SOLVE_MS : now() - (readAtMs ?? sinceMs) > GOOD_MS;
 
   /** Tries again between one request and the next, so that the user sees when it's over. */
   async function closeGap(key: string, gap: Gap): Promise<void> {
-    if (now() - gap.lookedMs < LOOK_MS) return;
-    gap.lookedMs = now();
+    // At first it only looks at what is known by now, before anything is said.
+    const isFresh = now() - gap.sinceMs <= SOLVE_MS;
+    if (!isFresh && now() - gap.lookedMs < LOOK_MS) return;
+    if (!isFresh) gap.lookedMs = now();
     const isInUse = now() - gap.usedMs < IN_USE_MS;
     // Its folder can be closed by now, which says nothing about opencode-gauges.
-    await read(gap.ask, key, isInUse ? NEAR_AGE_MS : null).catch(() => {});
+    await read(gap.ask, key, isInUse && !isFresh ? NEAR_AGE_MS : null).catch(() => {});
   }
 
   function noteWarning(key: string, provider: string, limit: Limit): void {
