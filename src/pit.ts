@@ -282,7 +282,9 @@ export function createPit({
     try {
       const answer = await Promise.race([ask(key, maxAgeMs), late]);
       shared.failures = 0;
-      if (answer) seen.set(key, answer.limits.map(({ label, percent }) => ({ provider: answer.provider, label, percent })));
+      // The others never stop anyone, so there is nothing to choose about them.
+      const limits = answer?.limits.filter(({ isOtherUse }) => !isOtherUse);
+      if (limits) seen.set(key, limits.map(({ label, percent }) => ({ provider: answer!.provider, label, percent })));
       return answer;
     } catch {
       shared.failures++;

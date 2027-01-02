@@ -16,6 +16,13 @@ test("reads what opencode-gauges answers, and leaves balances out", () => {
   });
 });
 
+test("a limit that doesn't count messages is nobody's, and without the mark it's like before", () => {
+  const row = (label: string, mark: object) => ({ id: label, label, percent: 100, resetsAt: "2026-12-31T14:00:00Z", ...mark });
+  const rows = [row("Chat", {}), row("Completions", { isOtherUse: true }), row("Daily images", { isOtherUse: "yes" })];
+  const { limits } = readLimits({ state: { name: "Any", rows } })!;
+  expect(limitsFor(limits, "GPT-5.6 gpt-5.6").map(({ label }) => label)).toEqual(["Chat", "Daily images"]);
+});
+
 test("survives an answer of any shape", () => {
   for (const answer of [undefined, null, 3, "x", {}, { state: null }, { state: {} }, { state: { rows: "x" } }])
     expect(readLimits(answer)).toBeNull();

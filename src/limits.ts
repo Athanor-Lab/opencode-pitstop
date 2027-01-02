@@ -8,6 +8,8 @@ export interface Limit {
   resetsAtMs: number | null;
   /** It counts only the model in its label. */
   isSingleModel: boolean;
+  /** It doesn't count messages, but images or completions for example. An older opencode-gauges doesn't say. */
+  isOtherUse?: true;
 }
 
 export interface Limits {
@@ -37,6 +39,7 @@ export function readLimits(answer: unknown): Limits | null {
           percent,
           resetsAtMs: Number.isFinite(resetsAtMs) ? resetsAtMs : null,
           isSingleModel: fieldOf(row, "isSingleModel") === true,
+          ...(fieldOf(row, "isOtherUse") === true && { isOtherUse: true }),
         },
       ];
     }),
@@ -51,7 +54,7 @@ function fieldOf(value: unknown, name: string): unknown {
 export function limitsFor(limits: readonly Limit[], model: string): Limit[] {
   const name = plain(model);
   // "Weekly · Fable" counts only Fable.
-  return limits.filter((limit) => !limit.isSingleModel || name.includes(plain(limit.label.split("\u00b7").at(-1)!)));
+  return limits.filter((limit) => !limit.isOtherUse && (!limit.isSingleModel || name.includes(plain(limit.label.split("\u00b7").at(-1)!))));
 }
 
 const plain = (text: string) => text.toLowerCase().replace(/[^a-z0-9]/g, "");
