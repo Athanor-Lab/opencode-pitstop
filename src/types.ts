@@ -31,6 +31,9 @@ export interface Settings {
 }
 export const DEFAULT_SETTINGS: Settings = { isOn: true, warnBefore: 7, limits: {} };
 
+/** The provider that signs in through Claude Code. */
+export const CLAUDE_ID = "claude-agent";
+
 /** The stop asked for by hand. The others are named after what signs in to their provider. */
 export const BY_HAND = "by-hand";
 
@@ -82,6 +85,17 @@ export interface Ending extends LimitName {
   atMs: number;
 }
 
+/** A provider with limits that can't be read, so its requests won't stop in time. */
+export interface Unread {
+  /** What signs in to the provider. */
+  key: string;
+  provider: string;
+  /** In the words of opencode-gauges: "expired", "no_credentials", "format", "network", "rate_limited", "http_503". */
+  error: string;
+  /** The sessions that use it now, and the ones whose subagents do. */
+  sessions: string[];
+}
+
 export interface Status {
   settings: Settings;
   stops: Stop[];
@@ -92,4 +106,5 @@ export interface Status {
   ended: Ending | null;
   /** opencode-gauges isn't there, so nobody tells the limits. */
   isBlind: boolean;
+  unread: Unread[];
 }

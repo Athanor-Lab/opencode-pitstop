@@ -12,7 +12,7 @@ const stop = (changes: Partial<Stop> = {}): Stop => ({
   sessions: ["main", "child"],
   ...changes,
 });
-const status = (stops: Stop[], isBlind = false): Status => ({ settings: DEFAULT_SETTINGS, stops, warnings: [], limits: [], ended: null, isBlind });
+const status = (stops: Stop[], isBlind = false): Status => ({ settings: DEFAULT_SETTINGS, stops, warnings: [], limits: [], ended: null, isBlind, unread: [] });
 const text = (stops: Stop[], sessionID?: string, now = NOW) => lineOf(status(stops), now, sessionID ? [sessionID] : [])?.text;
 
 test("the line tells why, until when and who waits", () => {

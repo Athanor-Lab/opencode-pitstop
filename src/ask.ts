@@ -24,7 +24,7 @@ export function createAsk({ gauges, hasGauges, loadReader }: Sources): Ask {
     try {
       const answer = await gauges(id, maxAgeMs);
       hasAnswered = true;
-      return readLimits(answer);
+      return readLimits(answer, id);
     } catch (error) {
       // With a doubt, it's there: a request without limits is better than reading a sign-in here too.
       const isThere = hasAnswered || (await hasGauges().catch(() => true));
@@ -32,7 +32,7 @@ export function createAsk({ gauges, hasGauges, loadReader }: Sources): Ask {
       if (isThere) throw error;
       const read = await (reader ??= loadReader().catch(() => null));
       if (!read) throw error;
-      return readLimits(await read(id, maxAgeMs));
+      return readLimits(await read(id, maxAgeMs), id);
     }
   };
 }

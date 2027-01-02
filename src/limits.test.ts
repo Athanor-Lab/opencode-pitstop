@@ -23,6 +23,22 @@ test("a limit that doesn't count messages is nobody's, and without the mark it's
   expect(limitsFor(limits, "GPT-5.6 gpt-5.6").map(({ label }) => label)).toEqual(["Chat", "Daily images"]);
 });
 
+test("tells a failed reading only of a provider that can stop a request", () => {
+  const failed = (state: object, id = "openai") => readLimits({ state: { name: "Any", rows: [], fetchedAtMs: null, error: "expired", ...state } }, id)?.failure;
+  const row = (changes: object = {}) => ({ id: "a", label: "A limit", percent: 10, resetsAt: "2026-12-31T14:00:00Z", ...changes });
+  expect(failed({ hasLimits: true })).toBe("expired");
+  expect(failed({ hasLimits: false })).toBeUndefined();
+  expect(failed({ hasLimits: true, error: null })).toBeUndefined();
+  // The rows know better: a plan that turned out to be only a balance, and a key that has a limit.
+  expect(failed({ hasLimits: true, fetchedAtMs: 1, rows: [row({ percent: null })] })).toBeUndefined();
+  expect(failed({ hasLimits: true, fetchedAtMs: 1, rows: [row({ isOtherUse: true })] })).toBeUndefined();
+  expect(failed({ hasLimits: false, fetchedAtMs: 1, rows: [row()] })).toBe("expired");
+  expect(failed({ hasLimits: false, fetchedAtMs: 1, rows: [row({ resetsAt: null })] })).toBeUndefined();
+  // A window that hasn't started has no reset yet.
+  expect(failed({ hasLimits: true, fetchedAtMs: 1, rows: [row({ percent: 0, resetsAt: null })] })).toBe("expired");
+  expect([failed({}), failed({}, "claude-agent")]).toEqual([undefined, "expired"]);
+});
+
 test("survives an answer of any shape", () => {
   for (const answer of [undefined, null, 3, "x", {}, { state: null }, { state: {} }, { state: { rows: "x" } }])
     expect(readLimits(answer)).toBeNull();

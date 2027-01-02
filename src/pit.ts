@@ -12,6 +12,7 @@ import {
   type Settings,
   type Status,
   type Stop,
+  type Unread,
   type Warning,
 } from "./types.js";
 
@@ -40,6 +41,11 @@ const BRIEF = "brief";
 const LOOK_MS = 5 * 60_000;
 /** It is, when it's this many points lower: the same number can differ a little from one place to another. */
 const BACK = 10;
+/** These don't pass by themselves, and the others may: then the last numbers are good for a while. */
+const LASTING = new Set(["expired", "no_credentials", "format"]);
+const GOOD_MS = 10 * 60_000;
+/** How long after its last request a provider that can't be read is still tried again. */
+const IN_USE_MS = 3_600_000;
 /** In place of the ID of a limit that only the provider knows. */
 const REFUSED = "refused";
 /** How long a request that has to end is held, if OpenCode doesn't end it. */
@@ -62,6 +68,8 @@ export interface Request {
   ask: Ask;
   /** The provider's name, where nobody tells its limits. */
   provider?: string;
+  /** The sessions that this one works for, when it's a subagent's. */
+  parents?: () => Promise<readonly string[]>;
   /** Interrupts the session. */
   end?: () => Promise<unknown>;
 }
@@ -79,6 +87,19 @@ interface Entry {
   lookedMs: number;
 }
 
+/** A provider that a request needed, and whose limits nobody manages to read. */
+interface Gap {
+  provider: string;
+  failure: string;
+  readAtMs: number | null;
+  sinceMs: number;
+  usedMs: number;
+  lookedMs: number;
+  ask: Ask;
+  /** The sessions whose last request was for it, with the ones they work for. */
+  sessions: Map<string, readonly string[]>;
+}
+
 interface Saved {
   settings: Settings;
   byHandSinceMs: number | null;
@@ -94,6 +115,8 @@ export interface Shared {
   warnings: Map<string, Omit<Warning, "next" | "settings">>;
   /** The limits of each provider, by what signs in to it. */
   seen: Map<string, Array<{ provider: string; label: string; percent: number }>>;
+  /** By what signs in to the provider. */
+  gaps: Map<string, Gap>;
   listeners: Array<(status: Status) => void>;
   saved: Saved;
   failures: number;
@@ -110,6 +133,7 @@ export const createShared = (): Shared => ({
   stops: new Map(),
   warnings: new Map(),
   seen: new Map(),
+  gaps: new Map(),
   listeners: [],
   saved: { settings: DEFAULT_SETTINGS, byHandSinceMs: null, passes: {} },
   failures: 0,
@@ -121,7 +145,7 @@ export const createShared = (): Shared => ({
 });
 
 /** OpenCode loads the plugin again for each folder, so the only common place is the process. Count up when `Shared` changes. */
-const SHARED_KEY = Symbol.for("opencode-pitstop/7");
+const SHARED_KEY = Symbol.for("opencode-pitstop/8");
 const processWide = globalThis as { [SHARED_KEY]?: Shared };
 
 interface Options {
@@ -139,7 +163,7 @@ export function createPit({
   now = Date.now,
   closingMs = CLOSING_MS,
 }: Options = {}) {
-  const { stops, warnings, seen, listeners, ending } = shared;
+  const { stops, warnings, seen, gaps, listeners, ending } = shared;
   const loading = (shared.loading ??= load());
 
   /** Keeps the pit open until the returned function is called. When everyone has closed it, nobody is left waiting. */
@@ -172,7 +196,7 @@ export function createPit({
     await loading;
     const { key, model, ask, provider = "The provider" } = request;
     if (!shared.saved.settings.isOn || shared.open === 0) return null;
-    const known = await askSafely(ask, key, 0);
+    const known = await askFor(request, 0);
     const full = (known ? limitsFor(known.limits, model) : [])
       .filter((limit) => limit.percent >= (resetsAtMs === null ? 100 : ALMOST_FULL) && limit.resetsAtMs !== null && limit.resetsAtMs > now())
       .sort((left, right) => right.resetsAtMs! - left.resetsAtMs!);
@@ -235,13 +259,14 @@ export function createPit({
   const viewOf = ({ stop, waiting }: Entry): Stop => ({ ...stop, sessions: [...waiting.keys()] });
 
   /** The stop where a request has to wait, or "end". Limits that reset later come first. */
-  async function findStop({ sessionID, key, model, ask }: Request): Promise<Entry | "end" | undefined> {
+  async function findStop(request: Request): Promise<Entry | "end" | undefined> {
+    const { sessionID, key, model, ask } = request;
     const { settings } = shared.saved;
     if (!settings.isOn) return undefined;
     let known = await askSafely(ask, key, null);
     const isNear = ({ label, percent }: Limit) => percent >= settingsOf(settings, kindOf(label)).stopAt - NEAR;
-    if (!known || limitsFor(known.limits, model).some(isNear)) known = await askSafely(ask, key, NEAR_AGE_MS);
-    else void askSafely(ask, key, FAR_AGE_MS);
+    if (!known || limitsFor(known.limits, model).some(isNear)) known = await askFor(request, NEAR_AGE_MS);
+    else void askFor(request, known.failure ? NEAR_AGE_MS : FAR_AGE_MS).then(tell);
     // Where nobody tells the limits, a refusal of another session is all there is.
     if (!known) return stops.get(`${key}/${REFUSED}`);
 
@@ -274,24 +299,78 @@ export function createPit({
     return entry;
   }
 
-  async function askSafely(ask: Ask, key: string, maxAgeMs: number | null): Promise<Limits | null> {
-    let timer: Timer | undefined;
-    const late = new Promise<null>((resolve) => {
-      timer = setTimeout(() => resolve(null), ASK_TIMEOUT_MS);
-    });
+  /** Asks for a request that is about to leave, so what can't be read matters. Only after a try, because an old failure can be over. */
+  async function askFor(request: Request, maxAgeMs: number): Promise<Limits | null | undefined> {
+    const { sessionID, key, ask, parents } = request;
+    const answer = await askSafely(ask, key, maxAgeMs);
+    // The chat uses this provider now, and no longer another one.
+    for (const [other, { sessions }] of gaps) if (other !== key) sessions.delete(sessionID);
+    // The provider has no limits any more, for example because a key took the place of a plan.
+    if (answer === null) gaps.delete(key);
+    if (!answer?.failure) return answer;
+    const { provider, failure, readAtMs = null } = answer;
+    const gap = gaps.get(key) ?? { provider, failure, readAtMs, sinceMs: now(), usedMs: 0, lookedMs: 0, ask, sessions: new Map<string, readonly string[]>() };
+    gaps.set(key, Object.assign(gap, { ask, usedMs: now(), lookedMs: now() }));
+    if (gap.sessions.has(sessionID)) return answer;
+    gap.sessions.set(sessionID, []);
+    // The request doesn't wait for this.
+    void parents?.().then(
+      (found) => {
+        if (gap.sessions.has(sessionID)) gap.sessions.set(sessionID, found);
+        tell();
+      },
+      () => {},
+    );
+    return answer;
+  }
+
+  /** Null when the provider has no limits, and undefined when nobody answers. */
+  async function askSafely(ask: Ask, key: string, maxAgeMs: number | null): Promise<Limits | null | undefined> {
     try {
-      const answer = await Promise.race([ask(key, maxAgeMs), late]);
+      const answer = await read(ask, key, maxAgeMs);
       shared.failures = 0;
-      // The others never stop anyone, so there is nothing to choose about them.
-      const limits = answer?.limits.filter(({ isOtherUse }) => !isOtherUse);
-      if (limits) seen.set(key, limits.map(({ label, percent }) => ({ provider: answer!.provider, label, percent })));
       return answer;
     } catch {
       shared.failures++;
-      return null;
+      return undefined;
+    }
+  }
+
+  async function read(ask: Ask, key: string, maxAgeMs: number | null): Promise<Limits | null | undefined> {
+    let timer: Timer | undefined;
+    const late = new Promise<undefined>((resolve) => {
+      timer = setTimeout(() => resolve(undefined), ASK_TIMEOUT_MS);
+    });
+    try {
+      const answer = await Promise.race([ask(key, maxAgeMs), late]);
+      // The others never stop anyone, so there is nothing to choose about them.
+      const limits = answer?.limits.filter(({ isOtherUse }) => !isOtherUse);
+      if (limits) seen.set(key, limits.map(({ label, percent }) => ({ provider: answer!.provider, label, percent })));
+      if (answer) follow(key, answer, maxAgeMs !== null);
+      return answer;
     } finally {
       clearTimeout(timer);
     }
+  }
+
+  /** What is known about a gap changes whoever asks. Each folder has an opencode-gauges of its own, so one can be behind another. */
+  function follow(key: string, { provider, failure, readAtMs = 0 }: Limits, isTry: boolean): void {
+    const gap = gaps.get(key);
+    if (!gap) return;
+    if (failure === undefined && readAtMs > gap.sinceMs) gaps.delete(key);
+    else if (failure !== undefined && isTry) Object.assign(gap, { provider, failure, readAtMs: Math.max(readAtMs, gap.readAtMs ?? 0) || null });
+  }
+
+  /** Whether the limits are missed: the last numbers are good for a while, if the problem can pass. */
+  const isMissed = ({ failure, readAtMs, sinceMs }: Gap) => LASTING.has(failure) || now() - (readAtMs ?? sinceMs) > GOOD_MS;
+
+  /** Tries again between one request and the next, so that the user sees when it's over. */
+  async function closeGap(key: string, gap: Gap): Promise<void> {
+    if (now() - gap.lookedMs < LOOK_MS) return;
+    gap.lookedMs = now();
+    const isInUse = now() - gap.usedMs < IN_USE_MS;
+    // Its folder can be closed by now, which says nothing about opencode-gauges.
+    await read(gap.ask, key, isInUse ? NEAR_AGE_MS : null).catch(() => {});
   }
 
   function noteWarning(key: string, provider: string, limit: Limit): void {
@@ -329,7 +408,7 @@ export function createPit({
     for (const [name, { resetsAtMs }] of warnings) {
       if (resetsAtMs !== null && resetsAtMs <= now()) warnings.delete(name);
     }
-    await Promise.all([...stops].map(([name, entry]) => checkReset(name, entry)));
+    await Promise.all([...[...stops].map(([name, entry]) => checkReset(name, entry)), ...[...gaps].map(([key, gap]) => closeGap(key, gap))]);
     tell();
   }
 
@@ -419,8 +498,15 @@ export function createPit({
     await saving;
   }
 
+  /** A session has done its work. A subagent isn't on screen, so what it used no longer matters. */
+  function finish(sessionID: string): void {
+    for (const { sessions } of gaps.values()) if (sessions.get(sessionID)?.length) sessions.delete(sessionID);
+    tell();
+  }
+
   /** A session was interrupted or deleted, so its request is gone. */
   function forget(sessionID: string): void {
+    finish(sessionID);
     ending.get(sessionID)?.();
     for (const { waiting } of stops.values()) waiting.get(sessionID)?.(false);
     tell();
@@ -439,8 +525,16 @@ export function createPit({
       limits: knownLimits(),
       ended: shared.ended,
       isBlind: shared.saved.settings.isOn && shared.failures >= PATIENCE,
+      unread: shared.saved.settings.isOn ? [...gaps].filter(([, gap]) => isMissed(gap)).map(toUnread) : [],
     };
   }
+
+  const toUnread = ([key, { provider, failure, sessions }]: [string, Gap]): Unread => ({
+    key,
+    provider,
+    error: failure,
+    sessions: [...new Set([...sessions].flatMap(([id, parents]) => [id, ...parents]))],
+  });
 
   function knownLimits(): KnownLimit[] {
     const kinds = new Map<string, Pick<KnownLimit, "label" | "used">>(MAIN_LIMITS.map(({ kind, label }) => [kind, { label, used: [] }]));
@@ -504,7 +598,7 @@ export function createPit({
     await rename(partial, path);
   }
 
-  return { open, gate, refused, look, stop, goOn, change, forget, tick, status, listen, ready: loading };
+  return { open, gate, refused, look, stop, goOn, change, finish, forget, tick, status, listen, ready: loading };
 }
 
 export type Pit = ReturnType<typeof createPit>;

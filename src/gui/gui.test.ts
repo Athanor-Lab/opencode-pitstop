@@ -68,7 +68,7 @@ const LIMITS: KnownLimit[] = [
   { kind: "weekly", label: "Weekly \u00b7 all models", used: [{ provider: "Claude", percent: 24 }], settings: DEFAULT_LIMIT, follows: null },
   { kind: "weekly/fable", label: "Weekly \u00b7 Fable", used: [{ provider: "Claude", percent: 0 }], settings: DEFAULT_LIMIT, follows: "weekly" },
 ];
-const calm: Status = { settings: DEFAULT_SETTINGS, stops: [], warnings: [], limits: LIMITS, ended: null, isBlind: false };
+const calm: Status = { settings: DEFAULT_SETTINGS, stops: [], warnings: [], limits: LIMITS, ended: null, isBlind: false, unread: [] };
 const stopped: Status = {
   ...calm,
   stops: [{ key: "x", limit: { provider: "Claude", label: "5-hour limit", percent: 98 }, sinceMs: 0, untilMs: Date.now() + 7_830_000, sessions: ["main"] }],

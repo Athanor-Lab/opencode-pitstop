@@ -9,6 +9,8 @@ import { RPC_ID } from "./types.js";
 const TICK_MS = 5_000;
 /** In a variable, because this plugin works also where it isn't installed. */
 const READER: string = "opencode-gauges/limits";
+/** How deep subagents of subagents are followed up to their chat. */
+const DEPTH = 10;
 /** After these a session has no request any more. */
 const ENDINGS = new Set(["session.execution.interrupted", "session.execution.failed", "session.deleted"]);
 
@@ -82,7 +84,16 @@ export default Plugin.define({
       const name = models?.data.find((item) => item.providerID === providerID && item.id === id)?.name ?? "";
       const key = provider?.integrationID ?? providerID;
       const end = () => context.session.interrupt({ sessionID, resume: false });
-      return { sessionID, key, model: `${name} ${id}`, ask, end, ...(provider?.name ? { provider: provider.name } : {}) };
+      const parents = async () => {
+        const found: string[] = [];
+        for (let next = sessionID; found.length < DEPTH; next = found.at(-1)!) {
+          const { parentID } = await context.session.get({ sessionID: next });
+          if (!parentID) break;
+          found.push(parentID);
+        }
+        return found;
+      };
+      return { sessionID, key, model: `${name} ${id}`, ask, end, parents, ...(provider?.name ? { provider: provider.name } : {}) };
     }
     const hold = async (held: Held) => pit.gate(await requestOf(held));
     // A compaction asks the model too.
@@ -100,6 +111,7 @@ export default Plugin.define({
       for await (const { type, data } of context.event.subscribe({ signal: listening.signal })) {
         const { sessionID } = (data ?? {}) as { sessionID?: string };
         if (ENDINGS.has(type) && sessionID) pit.forget(sessionID);
+        else if (type === "session.execution.succeeded" && sessionID) pit.finish(sessionID);
       }
     })().catch(() => {});
     const timer = setInterval(() => void pit.tick(), TICK_MS);

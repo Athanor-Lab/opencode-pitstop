@@ -4,7 +4,7 @@ import { BY_HAND, DEFAULT_LIMIT, DEFAULT_SETTINGS, type Status } from "./types.j
 
 const NOW = new Date(2026, 11, 31, 12, 0).getTime();
 const HOUR = 3_600_000;
-const status = (changes: Partial<Status> = {}): Status => ({ settings: DEFAULT_SETTINGS, stops: [], warnings: [], limits: [], ended: null, isBlind: false, ...changes });
+const status = (changes: Partial<Status> = {}): Status => ({ settings: DEFAULT_SETTINGS, stops: [], warnings: [], limits: [], ended: null, isBlind: false, unread: [], ...changes });
 const STOP = {
   key: "claude-agent/five",
   limit: { provider: "Claude", label: "5-hour limit", percent: 98 },
