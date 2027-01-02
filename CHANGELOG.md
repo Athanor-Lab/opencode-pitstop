@@ -6,7 +6,8 @@ What changed for the people who use the plugin. The rules for the numbers are in
 
 ### Added
 
-- When your plan's limits can't be read, it says so above the message box and with a notification: which provider, why, and that your work won't stop before a limit. For Claude it also says how to sign in again. It tries everything by itself first: it renews the login, asks again and takes Claude's limits from its replies. Only when nothing of that works for half a minute it tells you, and for a problem that can pass, like no network, when the last numbers are older than ten minutes. It goes away when the limits are read again. Only the chats that use that provider show it, and your requests leave as before. Providers that only have a balance are left out.
+- When your plan's limits can't be read, it solves it by itself as far as it can: the login is renewed, the question is asked again, and Claude's limits are taken from its own replies.
+- Only when nothing of that works, a line above the message box and a notification say which provider can't be read, why, and that your work won't stop before a limit. For Claude they also say how to sign in again. A problem that can pass, like no network, is told when the last numbers are older than ten minutes. Only the chats that use that provider show it, your requests leave as before, and it goes away when the limits are read again. Providers that only have a balance are left out.
 
 ### Fixed
 
