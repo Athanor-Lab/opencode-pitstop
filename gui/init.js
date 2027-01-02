@@ -4,6 +4,7 @@ var RPC_ID = "opencode-pitstop";
 var CHANGED_EVENT = `rpc.${RPC_ID}.changed`;
 var DEFAULT_LIMIT = { action: "wait", stopAt: 97, maxWaitHours: 24 };
 var DEFAULT_SETTINGS = { isOn: true, warnBefore: 7, limits: {} };
+var CLAUDE_ID = "claude-agent";
 
 // src/words.ts
 function lineOf(status, nowMs, shown = []) {
@@ -12,7 +13,33 @@ function lineOf(status, nowMs, shown = []) {
     return { isStop: true, text: [reasonOf(stop), endOf(stop, nowMs), waitingOf(stop)].filter(Boolean).join(" · ") };
   if (status.isBlind)
     return { isStop: false, text: "Pit stop can't read your limits: add opencode-gauges" };
-  return null;
+  const unread = unreadIn(status).find(({ sessions }) => sessions.some((id) => shown.includes(id)));
+  return unread ? { isStop: false, text: unreadText(unread) } : null;
+}
+var unreadIn = ({ unread }) => unread ?? [];
+function unreadText({ key, provider, error }) {
+  const start = `Pit stop can't read ${provider}'s limits: ${whyOf(error, key === CLAUDE_ID)}. Your work won't stop before a limit`;
+  if (key !== CLAUDE_ID)
+    return start;
+  if (error === "expired")
+    return `${start}. To sign in again: claude auth login`;
+  return error === "no_credentials" ? `${start}. To sign in: claude auth login` : start;
+}
+function whyOf(error, isClaude) {
+  switch (error) {
+    case "expired":
+      return isClaude ? "the login has expired" : "it refused the login";
+    case "no_credentials":
+      return isClaude ? "nobody is signed in to Claude Code" : "nobody is signed in";
+    case "format":
+      return "it sent an unknown answer";
+    case "network":
+      return "there is no answer";
+    case "rate_limited":
+      return "it was asked too often";
+    default:
+      return /^http_\d+$/.test(error) ? `it answered HTTP ${error.slice("http_".length)}` : "something went wrong";
+  }
 }
 var stopOn = ({ stops }, shown) => stops.find(({ sessions }) => sessions.some((id) => shown.includes(id)));
 function reasonOf({ limit }) {
@@ -105,6 +132,7 @@ var usedOf = ({ used }) => used.length ? `${used.map(({ provider, percent }) => 
 var BRIEF_MS = 15 * 60000;
 function createTeller() {
   const told = new Map;
+  let toldUnread = [];
   let wasWaiting = false;
   let toldStop = "";
   let wasLong = false;
@@ -120,6 +148,10 @@ function createTeller() {
     }
     const { ended, stops } = status;
     const isShown = (sessionID) => !shown || shown.includes(sessionID);
+    const unread = unreadIn(status);
+    for (const item of unread.filter(({ key }) => !toldUnread.includes(key)))
+      news.push({ title: "Limits can't be read", message: unreadText(item), isForAway: item.sessions.some(isShown) });
+    toldUnread = unread.map(({ key }) => key);
     const endedMs = ended?.atMs ?? 0;
     if (ended && toldEndingMs !== null && endedMs > toldEndingMs && isShown(ended.sessionID))
       news.push({ title: "Request ended", message: endingOf(ended, nowMs), isForAway: true });

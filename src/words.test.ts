@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
-import { BY_HAND, DEFAULT_LIMIT, DEFAULT_SETTINGS, type LimitSettings, type Status, type Stop, type Warning } from "./types.js";
-import { ACTION_CHOICES, clockOf, endingOf, lineOf, shortOf, spanOf, STOP_CHOICES, stopNewsOf, summaryOf, titleIn, titleOf, usedOf, WAIT_CHOICES, WARN_CHOICES, warningOf } from "./words.js";
+import { BY_HAND, DEFAULT_LIMIT, DEFAULT_SETTINGS, type LimitSettings, type Status, type Stop, type Unread, type Warning } from "./types.js";
+import { ACTION_CHOICES, clockOf, endingOf, lineOf, shortOf, spanOf, STOP_CHOICES, stopNewsOf, summaryOf, titleIn, titleOf, unreadText, usedOf, WAIT_CHOICES, WARN_CHOICES, warningOf } from "./words.js";
 
 const NOW = new Date(2026, 11, 31, 12, 0).getTime();
 const HOUR = 3_600_000;
@@ -12,7 +12,7 @@ const stop = (changes: Partial<Stop> = {}): Stop => ({
   sessions: ["main", "child"],
   ...changes,
 });
-const status = (stops: Stop[], isBlind = false): Status => ({ settings: DEFAULT_SETTINGS, stops, warnings: [], limits: [], ended: null, isBlind });
+const status = (stops: Stop[], isBlind = false): Status => ({ settings: DEFAULT_SETTINGS, stops, warnings: [], limits: [], ended: null, isBlind, unread: [] });
 const text = (stops: Stop[], sessionID?: string, now = NOW) => lineOf(status(stops), now, sessionID ? [sessionID] : [])?.text;
 
 test("the line tells why, until when and who waits", () => {
@@ -50,6 +50,37 @@ test("a request that ended says why, and where to change it", () => {
 test("says what is missing, but a stop is more important", () => {
   expect(lineOf(status([], true), NOW)).toEqual({ isStop: false, text: "Pit stop can't read your limits: add opencode-gauges" });
   expect(lineOf(status([stop()], true), NOW)?.isStop).toBe(true);
+});
+
+const unread = (changes: Partial<Unread> = {}): Unread => ({ key: "openai", provider: "ChatGPT", error: "expired", sessions: ["main"], ...changes });
+
+test("says whose limits can't be read, only in the chats that use them", () => {
+  const blind: Status = { ...status([]), unread: [unread(), unread({ key: "claude-agent", provider: "Claude", sessions: ["other", "parent"] })] };
+  const at = (id: string, changes: Partial<Status> = {}) => lineOf({ ...blind, ...changes }, NOW, [id]);
+  expect(at("main")).toEqual({ isStop: false, text: "Pit stop can't read ChatGPT's limits: it refused the login. Your work won't stop before a limit" });
+  expect(at("parent")?.text).toStartWith("Pit stop can't read Claude's limits");
+  expect([at("elsewhere"), lineOf(blind, NOW)]).toEqual([null, null]);
+  // A stop says more, and without opencode-gauges there is something else to do.
+  expect(at("main", { stops: [stop()] })?.isStop).toBe(true);
+  expect(at("main", { isBlind: true })?.text).toContain("add opencode-gauges");
+  // A server part of another version.
+  expect(lineOf({ ...status([]), unread: undefined } as never, NOW, ["main"])).toBeNull();
+});
+
+test("says why the limits can't be read, and how to sign in to Claude again", () => {
+  const why = (error: string, key = "openai") => unreadText(unread({ error, key, provider: key === "openai" ? "ChatGPT" : "Claude" }));
+  const end = "Your work won't stop before a limit";
+  expect(why("expired", "claude-agent")).toBe(`Pit stop can't read Claude's limits: the login has expired. ${end}. To sign in again: claude auth login`);
+  expect(why("no_credentials", "claude-agent")).toBe(`Pit stop can't read Claude's limits: nobody is signed in to Claude Code. ${end}. To sign in: claude auth login`);
+  expect(why("format", "claude-agent")).toBe(`Pit stop can't read Claude's limits: it sent an unknown answer. ${end}`);
+  expect(["no_credentials", "network", "rate_limited", "http_503", "something_new"].map((error) => why(error))).toEqual([
+    `Pit stop can't read ChatGPT's limits: nobody is signed in. ${end}`,
+    `Pit stop can't read ChatGPT's limits: there is no answer. ${end}`,
+    `Pit stop can't read ChatGPT's limits: it was asked too often. ${end}`,
+    `Pit stop can't read ChatGPT's limits: it answered HTTP 503. ${end}`,
+    `Pit stop can't read ChatGPT's limits: something went wrong. ${end}`,
+  ]);
+  for (const error of ["expired", "no_credentials", "format", "network"]) expect(why(error)).not.toContain("gauges");
 });
 
 test("a warning tells what is going to happen", () => {

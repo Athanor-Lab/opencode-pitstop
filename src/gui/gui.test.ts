@@ -68,7 +68,7 @@ const LIMITS: KnownLimit[] = [
   { kind: "weekly", label: "Weekly \u00b7 all models", used: [{ provider: "Claude", percent: 24 }], settings: DEFAULT_LIMIT, follows: null },
   { kind: "weekly/fable", label: "Weekly \u00b7 Fable", used: [{ provider: "Claude", percent: 0 }], settings: DEFAULT_LIMIT, follows: "weekly" },
 ];
-const calm: Status = { settings: DEFAULT_SETTINGS, stops: [], warnings: [], limits: LIMITS, ended: null, isBlind: false };
+const calm: Status = { settings: DEFAULT_SETTINGS, stops: [], warnings: [], limits: LIMITS, ended: null, isBlind: false, unread: [] };
 const stopped: Status = {
   ...calm,
   stops: [{ key: "x", limit: { provider: "Claude", label: "5-hour limit", percent: 98 }, sinceMs: 0, untilMs: Date.now() + 7_830_000, sessions: ["main"] }],
@@ -96,6 +96,19 @@ test("the line is above the message box only during a stop, with a button to go 
   app.emit(calm);
   expect(all(app.line())).toHaveLength(1);
   expect(app.notified).toEqual(["Pit stop", "Pit stop over"]);
+});
+
+test("limits that can't be read have a line without a button, and one notification", async () => {
+  const app = await start(calm);
+  const blind: Status = { ...calm, unread: [{ key: "openai", provider: "ChatGPT", error: "expired", sessions: ["child", "main"] }] };
+  app.emit(blind);
+  app.emit({ ...blind, warnings: [] });
+  const nodes = all(app.line());
+  expect(nodes.find(({ type }) => type === "text")!.props["text"]).toBe("Pit stop can't read ChatGPT's limits: it refused the login. Your work won't stop before a limit");
+  expect(nodes.some(({ type }) => type === "button")).toBe(false);
+  expect([app.toasts, app.notified]).toEqual([["Limits can't be read"], ["Limits can't be read"]]);
+  app.emit(calm);
+  expect(all(app.line())).toHaveLength(1);
 });
 
 test("the command stops, and then lets them go on", async () => {

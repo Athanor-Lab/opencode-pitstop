@@ -20,7 +20,7 @@ const LIMITS: KnownLimit[] = [
   { kind: "weekly", label: "Weekly \u00b7 all models", used: [{ provider: "Claude", percent: 24 }], settings: DEFAULT_LIMIT, follows: null },
   { kind: "weekly/fable", label: "Weekly \u00b7 Fable", used: [{ provider: "Claude", percent: 0 }], settings: DEFAULT_LIMIT, follows: "weekly" },
 ];
-const calm: Status = { settings: DEFAULT_SETTINGS, stops: [], warnings: [], limits: LIMITS, ended: null, isBlind: false };
+const calm: Status = { settings: DEFAULT_SETTINGS, stops: [], warnings: [], limits: LIMITS, ended: null, isBlind: false, unread: [] };
 const stopped: Status = {
   ...calm,
   stops: [
@@ -114,6 +114,25 @@ test("a stop shows its line, tells it and stands still, and a click lets them go
   emit(calm);
   expect(await text()).toBe("");
   expect(notified).toEqual(["Pit stop", "Pit stop over"]);
+});
+
+test("limits that can't be read have a line of their own, told once, until they are read again", async () => {
+  const { text, emit, toasts, notified, screen, world } = await start();
+  const blind: Status = { ...calm, unread: [{ key: "claude-agent", provider: "Claude", error: "expired", sessions: ["child"] }] };
+  emit(blind);
+  const line = "Pit stop can't read Claude's limits: the login has expired. Your work won't stop before a limit. To sign in again: claude auth login";
+  expect((await text()).replace(/\s+/g, " ")).toBe(line);
+  emit({ ...blind, warnings: [] });
+  expect([toasts, notified]).toEqual([[expect.objectContaining({ title: "Limits can't be read", message: line })], ["Limits can't be read"]]);
+  // There is nobody to let go.
+  const asked = world.asked.length;
+  await screen.mockMouse.click(20, 0);
+  expect(world.asked).toHaveLength(asked);
+  emit({ ...blind, unread: [{ ...blind.unread[0]!, sessions: ["elsewhere"] }] });
+  expect(await text()).toBe("");
+  emit(calm);
+  expect(await text()).toBe("");
+  expect(toasts).toHaveLength(1);
 });
 
 test("OpenCode's animation stays while only sessions elsewhere wait", async () => {

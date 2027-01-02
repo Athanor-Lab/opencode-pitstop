@@ -11,8 +11,9 @@ const STATUS = {
     limits: { type: "array" },
     ended: { type: ["object", "null"] },
     isBlind: { type: "boolean" },
+    unread: { type: "array" },
   },
-  required: ["settings", "stops", "warnings", "limits", "ended", "isBlind"],
+  required: ["settings", "stops", "warnings", "limits", "ended", "isBlind", "unread"],
 } as const;
 
 /** What the windows ask the server. Every method answers with the `Status` that follows. */

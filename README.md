@@ -69,10 +69,10 @@ The 5-hour limit and the weekly one have settings of their own, and so has every
 - It stops before a limit that has a percentage and a reset time. A balance in dollars has neither, so it never stops for one.
 - A request refused because a limit is used up does what you chose for that limit, and waits if the reset is near enough. Waits of up to 15 minutes have nothing to do with your plan, so they are held whatever you chose, and the ones of up to a minute are left to OpenCode.
 - It waits for a limit that resets within 24 hours. A weekly limit that resets in four days only warns you, because nobody wants an agent that sleeps until Tuesday. You can change that.
-- A limit that counts one model only stops the agents that use that model.
+- A limit that counts one model only stops the agents that use that model, and one that counts images, code completions or tools never stops anyone.
 - If you change your mind during a stop, `/pitstop` or a click on **go on now** lets them go, and Esc cancels the request as usual.
 - After you let them go on, they aren't stopped again for the same limit until it resets.
-- When the numbers can't be read, the agents go on.
+- When the numbers can't be read, the agents go on, and the last ones known hold until their reset. Before you hear about it, the login is renewed, the question is asked again and Claude's limits are taken from its own replies. Only when nothing works, a line above the message box says so, because your work won't stop before a limit. A provider that only has a balance never gets that line.
 - With `opencode run`, where nobody can answer, it waits for the reset and then finishes.
 
 ## Good to know

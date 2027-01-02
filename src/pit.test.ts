@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { Limit } from "./limits.js";
+import { readLimits, type Limit } from "./limits.js";
 import { createPit, createShared, type Ask, type Shared } from "./pit.js";
 import type { Change } from "./settings.js";
 import { BY_HAND, DEFAULT_LIMIT, DEFAULT_SETTINGS, type Status } from "./types.js";
@@ -387,6 +387,40 @@ test("a model's own limit stops only that model", async () => {
   const fable = send("two", "Claude Fable 5.2 fable");
   await settle();
   expect([opus.hasLeft, fable.hasLeft]).toEqual([true, false]);
+});
+
+test("a limit that isn't about the request never stops it, whatever the provider", async () => {
+  const resetsAt = new Date(START + 2 * HOUR).toISOString();
+  const rowsOf = (...rows: Array<[label: string, percent: number, mark?: object]>) =>
+    readLimits({ state: { name: "Any", rows: rows.map(([label, percent, mark]) => ({ id: label, label, percent, resetsAt, ...mark })) } })!.limits;
+  const other = { isOtherUse: true };
+  const cases = {
+    chatgpt: rowsOf(["5-hour limit", 10], ["5-hour \u00b7 GPT-5.3-Codex-Spark", 99, { isSingleModel: true }]),
+    nanogpt: rowsOf(["Daily tokens", 10], ["Daily images", 100, other]),
+    copilot: rowsOf(["Premium requests", 10], ["Chat", 10], ["Completions", 100, other]),
+    glm: rowsOf(["5-hour limit", 10], ["Tools, monthly", 100, other]),
+  };
+  for (const [name, limits] of Object.entries(cases)) {
+    const { pit, send, settle } = open(limits);
+    const request = send("main", "GPT-5.6 Codex gpt-5.6-codex");
+    await settle();
+    expect([name, request.hasLeft, pit.status().stops, pit.status().warnings]).toEqual([name, true, [], []]);
+    // Nothing to decide about these, so they aren't in the settings.
+    expect(pit.status().limits.map(({ kind }) => kind).filter((kind) => /images|completions|tools/.test(kind))).toEqual([]);
+  }
+
+  const { send, settle } = open(cases.chatgpt);
+  const spark = send("main", "GPT-5.3 Codex Spark gpt-5.3-codex-spark");
+  await settle();
+  expect(spark.hasLeft).toBe(false);
+});
+
+test("a refused request doesn't wait for a limit that isn't about it", async () => {
+  const images: Limit = { id: "images", label: "Daily images", percent: 100, resetsAtMs: START + 20 * HOUR, isSingleModel: false, isOtherUse: true };
+  const { pit, refuse, settle } = open([at(FIVE_HOURS, 100), images]);
+  refuse("main", null);
+  await settle();
+  expect(pit.status().stops).toMatchObject([{ key: "claude-agent/five" }]);
 });
 
 test("with two limits used up, waits for the later one and goes past both when told", async () => {

@@ -47,7 +47,7 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "opencode-gauges": "0.6.0"
+    "opencode-gauges": "0.7.0"
   },
   "peerDependencies": {
     "@opencode/plugin": ">=2.5.1",

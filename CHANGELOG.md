@@ -4,6 +4,15 @@ What changed for the people who use the plugin. The rules for the numbers are in
 
 ## Unreleased
 
+### Added
+
+- When your plan's limits can't be read, it solves it by itself as far as it can: the login is renewed, the question is asked again, and Claude's limits are taken from its own replies.
+- Only when nothing of that works, a line above the message box and a notification say which provider can't be read, why, and that your work won't stop before a limit. For Claude they also say how to sign in again. A problem that can pass, like no network, is told when the last numbers are older than ten minutes. Only the chats that use that provider show it, your requests leave as before, and it goes away when the limits are read again. Providers that only have a balance are left out.
+
+### Fixed
+
+- A limit that has nothing to do with a request no longer stops it: ChatGPT's limits of a single model for who uses another one, NanoGPT's images, Copilot's completions and the tools of the GLM Coding Plan. They don't warn either, and the last three are no longer in the settings. If you have opencode-gauges, it needs its 0.7.0.
+
 ## 0.1.0 (2027-01-01)
 
 The first version.

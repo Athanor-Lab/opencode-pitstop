@@ -1,5 +1,5 @@
 import type { Status } from "./types.js";
-import { endingOf, stopNewsOf, stopOn, warningOf } from "./words.js";
+import { endingOf, stopNewsOf, stopOn, unreadIn, unreadText, warningOf } from "./words.js";
 
 export interface News {
   title: string;
@@ -11,10 +11,12 @@ export interface News {
 /** Who is away doesn't need to know about a shorter stop. */
 const BRIEF_MS = 15 * 60_000;
 
-/** Tells what changed since the last status, once: a limit that runs out, a stop and its end, a request that ended. */
+/** Tells what changed since the last status, once: a limit that runs out or can't be read, a stop and its end, a request that ended. */
 export function createTeller() {
   /** Warnings already told, with the reset they were about. */
   const told = new Map<string, number | null>();
+  /** The providers that can't be read, until they are again. */
+  let toldUnread: string[] = [];
   let wasWaiting = false;
   /** The reset that the last told stop waits for. */
   let toldStop = "";
@@ -33,6 +35,10 @@ export function createTeller() {
     }
     const { ended, stops } = status;
     const isShown = (sessionID: string) => !shown || shown.includes(sessionID);
+    const unread = unreadIn(status);
+    for (const item of unread.filter(({ key }) => !toldUnread.includes(key)))
+      news.push({ title: "Limits can't be read", message: unreadText(item), isForAway: item.sessions.some(isShown) });
+    toldUnread = unread.map(({ key }) => key);
     const endedMs = ended?.atMs ?? 0;
     if (ended && toldEndingMs !== null && endedMs > toldEndingMs && isShown(ended.sessionID))
       news.push({ title: "Request ended", message: endingOf(ended, nowMs), isForAway: true });
